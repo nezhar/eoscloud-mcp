@@ -84,6 +84,20 @@ docker compose -f compose.yaml -f compose.local.yaml down
 
 `down` keeps the volume `eoscloud-mcp-remote_proxy-data`, so registered clients and their tokens survive a restart.
 
+## Smoke test
+
+```
+sh scripts/smoke.sh
+```
+
+Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8080 on localhost; it copies `.env.example` to `.env` if there is no `.env`. It checks everything that works without signing in:
+
+1. Over stdio, `eoscloud-mcp` in the image offers only tools marked read-only, among them `eos_whoami` and `eos_compute_vm_list`, and no login tools. It prints the number of tools with and without the restrictions (74 and 171 with `eoscloud-mcp` 0.21.1).
+2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
+3. The container refuses to start without a sign-in, with GitHub sign-in but no allow-list, and without read-only mode.
+
+It stops the stack again when it ends, also after a failed check, and keeps the volume. Exit status 0 means every check passed.
+
 ## Deploy
 
 Added by a later change.
