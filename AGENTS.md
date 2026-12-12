@@ -1,0 +1,33 @@
+# Notes for coding agents
+
+This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) behind `mcp-auth-proxy`, which starts it as a child process and serves it at `https://HOST/mcp` behind an OAuth sign-in. Read [docs/design.md](docs/design.md) before changing anything; it says which facts were checked and which were not.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `docs/design.md` | The design |
+| `README.md`, `AGENTS.md`, `.gitignore`, `.env.example` | Explanation, rules, configuration template |
+| `Dockerfile`, `docker-entrypoint.sh` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
+| `compose.yaml` | The setup on the server |
+| `compose.local.yaml` | Override for a run on localhost without TLS |
+| `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
+| `docs/operations.md` | Runbook |
+
+## Rules
+
+- Never commit secrets. Real values live only in `.env`, which is git-ignored. `.env.example` holds keys and comments, never real values.
+- Pin versions (image tags, package versions) and record them in `README.md`.
+- Shell scripts are POSIX `sh`, start with `set -eu` and pass `shellcheck`.
+- The Compose files are named `compose.yaml` and `compose.local.yaml`.
+- Write in English.
+
+## Commands
+
+Available once the later tasks are done:
+
+```
+docker build -t eoscloud-mcp-remote:local .
+docker compose -f compose.yaml -f compose.local.yaml up --build -d
+sh scripts/smoke.sh
+```
