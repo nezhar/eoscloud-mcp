@@ -1,0 +1,159 @@
+# Design: hosted eoscloud MCP endpoint
+
+Status: draft of 12 December 2026. The design was checked against the documentation and the source code of both programs. Nothing has been built or run yet. The section "Checked and not yet checked" says what rests on what.
+
+## Goal
+
+Make eos cloud's MCP server (`eoscloud-mcp`) usable from Claude on the web, desktop and mobile, from Claude Code, and from other MCP clients that connect to a URL, through one public HTTPS endpoint with a sign-in.
+
+The first version is read-only: it can list and inspect eos cloud resources and cannot change them.
+
+## Not in the first version
+
+- Write access (create, change, delete, power, run commands). See "Later options".
+- A separate eos cloud identity per person. Everyone who may sign in shares one service identity.
+- High availability. It is one container on one server.
+
+## Why a bridge is needed
+
+- `eoscloud-mcp` (0.21.1, released on 30 November 2026) only speaks MCP over stdio. It runs as a subprocess of the MCP client and has no network listener.
+- Claude's custom connectors connect from Anthropic's cloud, not from the user's device. The server must be reachable from the public internet at an HTTPS URL on port 443 and speak the Streamable HTTP transport. A server on a private network or behind a VPN does not work.
+- So something has to turn stdio into Streamable HTTP, serve TLS on port 443, and require a sign-in, because the endpoint is public.
+
+## Design
+
+```
+MCP client (Claude, Claude Code, ...)
+      |  HTTPS on 443, OAuth 2.1 bearer token
+      v
+mcp-auth-proxy  ---- sign-in page: GitHub login, allow-list of usernames
+      |  stdio (one child process in the same container)
+      v
+eoscloud-mcp    ---- read-only tool set
+      |  HTTPS, OAuth2 client-credentials flow
+      v
+eos cloud API   ---- one Realm, credentials without roles
+```
+
+One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub.
+
+### Parts
+
+| Part | Choice | Notes |
+| --- | --- | --- |
+| Server | A small Linux VM with a public IPv4 address, Docker Engine and the Compose plugin | Inbound TCP 80 and 443 open to the internet |
+| Image | Built from the repository's `Dockerfile` on `debian:trixie-slim` | `eoscloud-mcp` 0.21.1 from eos cloud's signed apt repository (Debian 13 only); the static binary `/usr/local/bin/mcp-auth-proxy` copied from `ghcr.io/sigbit/mcp-auth-proxy:2.11.1`. The official proxy image is not used as the base: it is Debian 12, runs as root and carries Node.js and Python |
+| Process | `docker-entrypoint.sh` checks the configuration, then runs `mcp-auth-proxy -- eoscloud-mcp` | Non-root user; ports 80 and 443 inside the container |
+| State | A named volume at `/data` | `certs` (the certificate), `db` (OAuth clients and tokens), `secret` and `private_key.pem` (signing keys). Losing it signs every client out |
+| Configuration | `.env` on the server, mode 600, never committed | `.env.example` in the repository lists every key |
+
+### How the two programs work together
+
+Read in the source of `mcp-auth-proxy` 2.11.1:
+
+- The proxy starts the stdio command once, before it opens its ports, and asks it for its tool list. It serves those tools itself at `/mcp` and passes each call on. So there is one `eoscloud-mcp` process for all clients, and a change to the tool settings needs a restart.
+- The child process inherits the proxy's environment. That is how the `EOS_*` keys in `.env` reach `eoscloud-mcp`. Its log output appears in the container log.
+- If `eoscloud-mcp` exits with an error, the proxy exits too, and Docker's restart policy brings both back.
+- The proxy does not pass on the usage instructions that `eoscloud-mcp` sends to a client when it connects. Tool names, descriptions and annotations do arrive.
+- `GET /healthz` answers 200. The proxy shuts down cleanly on SIGINT only.
+
+### Start-up checks
+
+The image refuses to start when no sign-in is configured, when GitHub sign-in is configured without an allow-list, when Google or OIDC sign-in is configured (their allow-lists are unchecked), or when `EOS_MCP_READ_ONLY` is not set. The second check matters most: with a GitHub app and an empty allow-list, `mcp-auth-proxy` lets every GitHub account in.
+
+### Configuration of the proxy
+
+Every flag of `mcp-auth-proxy` has an environment variable, and a flag wins over its variable. An empty value counts as not set.
+
+| Key | Value | Purpose |
+| --- | --- | --- |
+| `EXTERNAL_URL` | `https://HOST` | The public address, and the base of every OAuth URL. With `https://` the proxy orders a certificate for that host; with `http://` it serves plain HTTP |
+| `TLS_ACCEPT_TOS` | `1` | Accepts Let's Encrypt's terms. With an `https://` address the proxy does not start without it |
+| `DATA_PATH` | `/data` | The volume |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From the GitHub OAuth app | Its callback URL is `https://HOST/.auth/github/callback` |
+| `GITHUB_ALLOWED_USERS` | The GitHub usernames that may sign in | Comma-separated, compared exactly. Never empty |
+| `PASSWORD` | Only in local runs | Password login on localhost. The proxy has no lockout against repeated guesses |
+
+### Configuration of eoscloud-mcp
+
+| Key | Value | Purpose |
+| --- | --- | --- |
+| `EOS_CLIENT_ID`, `EOS_CLIENT_SECRET` | Client Credentials of the service identity | Turns on the client-credentials flow. These tokens are kept in memory only |
+| `EOS_MCP_READ_ONLY` | `1` | Removes every tool that is not read-only. In 0.21.1 that leaves 74 of 171 tools, plus three login tools |
+| `EOS_MCP_DISABLED_TOOLS` | `eos_login_start,eos_login_complete,eos_logout` | Removes the three login tools as well. With client credentials they do nothing useful, and a shared endpoint should not offer them |
+| `EOS_MCP_ENABLED_TOOLS` | unset | Optional. Keeps only matching tools, for example `eos_compute_*,eos_object_storage_*,eos_whoami,eos_search` |
+| `EOS_MCP_MAX_RESPONSE_BYTES` | `120000` | The default is 262144 (256 KiB). Claude's hosted apps accept about 150,000 characters per tool result |
+| `EOS_MCP_ALLOW_LOCAL_FILES` | unset | Keeps `eos_compute_vm_push` from reading files on the server |
+
+## Two sign-ins, kept apart
+
+1. **Client to proxy.** OAuth 2.1 with PKCE (S256). The client registers itself with the proxy (`/.idp/register`) and sends the person to the proxy's sign-in page. The proxy sends them on to GitHub and lets in only the usernames in `GITHUB_ALLOWED_USERS`. Requests without a valid token get a 401 whose `WWW-Authenticate` header points to `/.well-known/oauth-protected-resource`, which is how clients find the sign-in. Access tokens are valid for up to 24 hours and can be renewed for 30 days.
+2. **Server to eos cloud.** The OAuth2 client-credentials flow with one dedicated set of Client Credentials. They are created in the settings of one Realm (team section, **Create credentials**) with a name, an expiry date and roles. This design gives them no roles, which for a member of a Realm means read-only access. The secret is shown once. eos cloud labels actions taken with Client Credentials in its audit log.
+
+The second identity is shared: whoever passes the first sign-in sees what the service identity sees. That is why the first version is read-only twice over, in the tool set and in the roles.
+
+## Security
+
+- **Public surface.** Ports 80 and 443 stay open to the whole internet. Limiting them to Anthropic's address range (160.79.104.0/21) is not an option: the sign-in page must be reachable from the person's browser, Let's Encrypt checks the domain from its own addresses, and all connector traffic comes from that one range whichever Claude user it belongs to, so the range says nothing about who is calling. The sign-in is the control.
+- **The allow-list.** An empty `GITHUB_ALLOWED_USERS` means everyone. The start-up check and the acceptance check with a foreign GitHub account guard against that.
+- **Least privilege.** Credentials for one Realm without roles, a read-only tool set, no login tools, no access to local files.
+- **What "read-only" includes.** The 74 read-only tools cover compute and object storage, and also the audit log, billing, invoices, members and the list of client credentials. What the roles-less identity may actually read there is found out in the local check; `EOS_MCP_ENABLED_TOOLS` narrows the set if wanted.
+- **Secrets.** Only in `.env` on the server and in a password manager. Not in the repository, not on the board, not in a URL. Both programs share one container, so each can read the other's environment.
+- **Text from others.** Tool output contains text that other people can write, such as resource names, descriptions and audit log entries. With a read-only tool set the worst case is misleading output, not a changed resource.
+- **Ending access.** The allow-list is checked only at sign-in. Removing a username stops new sign-ins, but a session that exists keeps working: its access token for up to 24 hours, and through renewal for 30 days. To end every session at once, delete `db`, `secret` and `private_key.pem` from the volume and restart. Deleting the Client Credentials in eos cloud cuts the endpoint's access whatever happens on the server.
+- **Expiry.** The Client Credentials expire on the date set when they are created. The runbook holds the date and the rotation steps.
+
+## Clients
+
+- **Claude on the web, desktop and mobile.** Add `https://HOST/mcp` as a custom connector under Customize > Connectors, with OAuth as the sign-in and "Register automatically" as the way Claude identifies itself: the proxy supports automatic client registration and not Claude's published identity. On Team and Enterprise plans an Owner adds it under Organization settings > Connectors, and members then connect. One connector serves all of Claude's apps. Claude accepts about 150,000 characters per tool result and waits up to 240 seconds per tool call.
+- **Claude Code.** `claude mcp add --transport http eoscloud https://HOST/mcp`, then `/mcp` to sign in.
+- **Others.** `mcp-auth-proxy` lists Claude, Claude Code, ChatGPT, GitHub Copilot and Cursor as verified clients. Its documentation says that ChatGPT needs the MCP server to implement tools named `search` and `fetch`. `eoscloud-mcp`'s tools are named `eos_*`, so ChatGPT is not part of the first version.
+
+## Checked and not yet checked
+
+Read in the documentation on 12 December 2026:
+
+- What Claude requires of a custom connector (support.claude.com and claude.com/docs/connectors).
+- eos cloud's Client Credentials and Realm roles, and the installation of `eoscloud-mcp` (docs.eoscloud.io).
+- The options and verified clients of `mcp-auth-proxy` (sigbit.github.io/mcp-auth-proxy).
+
+Read in the source code on 12 December 2026 (`eoscloud-mcp` 0.21.1, `mcp-auth-proxy` 2.11.1):
+
+- `eoscloud-mcp` serves stdio only, starts without credentials, and takes the client-credentials flow when `EOS_CLIENT_ID` and `EOS_CLIENT_SECRET` are set.
+- Its tool filters: read-only mode keeps the 74 read-only tools and the login tools, and `EOS_MCP_DISABLED_TOOLS` removes login tools too.
+- Everything under "How the two programs work together", the proxy's paths and token lifetimes, the content of its data directory, and its behaviour with an empty GitHub allow-list.
+
+Not built and not run by anyone yet. The smoke test, the local check and the deployment settle these:
+
+1. That the image builds from the notes in the image task.
+2. That a real sign-in from Claude and from Claude Code works against this pair.
+3. That credentials without roles can read what the tools list, and cannot change anything.
+4. That the automatic certificate works in this container setup.
+5. That the container runs with the hardening options of the Compose file.
+
+Why nothing was run: the design was written in a workspace without a Docker engine and without access to Go's module downloads.
+
+## Later options
+
+- **Write access** on a second hostname, with its own credentials (specific roles such as Compute VM Manager), its own allow-list, the riskiest tools still removed, and clients set to ask before every call that changes something.
+- **A separate eos identity per person.** `eoscloud-mcp` exports its tools as a Go package (`go.eoscloud.io/eoscloud-mcp/pkg/tools`), which a Go service can register on its own mcp-go server with a client built for each person. That removes the shared identity and needs its own design.
+- **Upstream.** Ask eos cloud for a built-in HTTP transport.
+- **A fixed token instead of OAuth.** A plain stdio-to-HTTP bridge with a bearer token works where Claude's dialog offers request headers. Anthropic's documentation describes those as a beta for a limited set of organizations, so this design does not depend on them.
+
+## Decisions to confirm
+
+| Decision | Default in this design |
+| --- | --- |
+| Hostname | To be chosen; written `HOST` here |
+| Where the server runs | Any VM that meets the requirements; an eos cloud VM is fine |
+| Sign-in to the proxy | GitHub, with one allowed username |
+| Scope in eos cloud | One Realm, read-only |
+| Tool set | All read-only tools; narrowed after the local check if wanted |
+| Repository name | `eoscloud-mcp-remote` |
+
+## Sources
+
+- eoscloud-mcp: https://github.com/eoscloud/eoscloud-mcp (README and source at v0.21.1), https://docs.eoscloud.io/products/howtos/eoscloud-mcp-installation/, https://docs.eoscloud.io/platform/tooling/eoscloud-mcp-userguide/
+- eos cloud: https://docs.eoscloud.io/platform/concepts/client_credentials/, https://docs.eoscloud.io/platform/concepts/realms/
+- mcp-auth-proxy: https://github.com/sigbit/mcp-auth-proxy (README and source at v2.11.1), https://sigbit.github.io/mcp-auth-proxy/docs/quickstart, https://sigbit.github.io/mcp-auth-proxy/docs/configuration, https://sigbit.github.io/mcp-auth-proxy/docs/oauth-setup, https://sigbit.github.io/mcp-auth-proxy/docs/client-integration
+- Claude: https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp, https://claude.com/docs/connectors/building, https://claude.com/docs/connectors/building/authentication, https://claude.com/docs/connectors/custom/add-unlisted, https://code.claude.com/docs/en/mcp
