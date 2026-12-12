@@ -1,0 +1,5 @@
+# Keep secrets and state out of the build context.
+.env
+.env.*
+data/
+.git/
