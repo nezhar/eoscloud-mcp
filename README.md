@@ -68,7 +68,21 @@ A healthy start writes a line like `eoscloud-mcp: 97 tools removed by EOS_MCP_RE
 
 ## Run it locally
 
-Added by a later change.
+Needs a Docker engine with Compose 2.24 or newer.
+
+```
+cp .env.example .env
+docker compose -f compose.yaml -f compose.local.yaml up --build -d
+curl -s http://localhost:8080/healthz
+```
+
+The endpoint is then `http://localhost:8080/mcp`, and the sign-in password is `local-test`. `compose.local.yaml` publishes the port on 127.0.0.1 only, serves plain HTTP and turns on the password login. Stop it with:
+
+```
+docker compose -f compose.yaml -f compose.local.yaml down
+```
+
+`down` keeps the volume `eoscloud-mcp-remote_proxy-data`, so registered clients and their tokens survive a restart.
 
 ## Deploy
 

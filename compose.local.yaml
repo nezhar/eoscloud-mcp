@@ -1,0 +1,11 @@
+# Override for a run on localhost without TLS:
+#   docker compose -f compose.yaml -f compose.local.yaml up --build -d
+# !override needs Docker Compose 2.24 or newer. Values under environment win
+# over .env. local-test is not a secret: the port is bound to localhost only.
+services:
+  mcp:
+    ports: !override
+      - "127.0.0.1:8080:80"
+    environment:
+      EXTERNAL_URL: http://localhost:8080
+      PASSWORD: local-test

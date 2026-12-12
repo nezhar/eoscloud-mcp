@@ -1,0 +1,44 @@
+# The endpoint on the server: docker compose up --build -d
+# For a run on localhost without TLS, add compose.local.yaml:
+#   docker compose -f compose.yaml -f compose.local.yaml up --build -d
+
+# A fixed project name keeps the volume's name, eoscloud-mcp-remote_proxy-data,
+# the same whatever the checkout's directory is called.
+name: eoscloud-mcp-remote
+
+services:
+  mcp:
+    build: .
+    image: eoscloud-mcp-remote:local
+    env_file: .env
+    ports:
+      # With an https:// EXTERNAL_URL the proxy gets its certificate from
+      # Let's Encrypt itself; port 80 serves the domain check and redirects
+      # everything else to HTTPS.
+      - "80:80"
+      - "443:443"
+    volumes:
+      - proxy-data:/data
+    # The proxy exits when eoscloud-mcp fails, and shuts down cleanly on SIGINT
+    # only; the restart policy brings the pair back.
+    restart: unless-stopped
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    # No health check: with TLS on, /healthz only answers over HTTPS for the
+    # public hostname.
+
+volumes:
+  proxy-data:
