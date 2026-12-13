@@ -17,6 +17,8 @@ Run every command below in the checkout on the server unless a step says otherwi
 
 New versions are listed at https://github.com/eoscloud/eoscloud-mcp/releases and https://github.com/sigbit/mcp-auth-proxy/releases.
 
+The CI workflow builds the image and runs the smoke test every Monday as well. When that run fails while nothing in the repository changed, an upstream source has changed: read the failed step in the Actions tab. A failed `apt-get install` of `eoscloud-mcp` usually means that the pinned version left eos cloud's apt repository, and a failed `FROM` that the image tag is gone. GitHub turns scheduled workflows off after 60 days without activity in a public repository; turn it on again in the Actions tab.
+
 1. Read the release notes of `eoscloud-mcp` for new tools. `EOS_MCP_READ_ONLY=1` hides a new tool that is not read-only, but a new read-only tool is offered at once, and the smoke test prints the tool count, so compare it with the last count.
 2. On your own machine, change the default of `EOSCLOUD_MCP_VERSION` or `MCP_AUTH_PROXY_VERSION` in the `Dockerfile`. The `eoscloud-mcp` version must be a version of the apt package, as listed by:
 
@@ -31,7 +33,7 @@ New versions are listed at https://github.com/eoscloud/eoscloud-mcp/releases and
    sh scripts/smoke.sh
    ```
 
-5. Commit and push. Then on the server:
+5. Commit and push, and wait until the CI run of the push passes. Then on the server:
 
    ```
    git pull

@@ -26,6 +26,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `docs/operations.md` | Runbook |
+| `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
 
 ## Configuration
 
@@ -97,6 +98,8 @@ Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8
 3. The container refuses to start without a sign-in, with GitHub sign-in but no allow-list, and without read-only mode.
 
 It stops the stack again when it ends, also after a failed check, and keeps the volume. Exit status 0 means every check passed.
+
+GitHub Actions runs it too, with `shellcheck`, from `.github/workflows/ci.yaml`: on every push, on pull requests, and every Monday. The weekly run builds without cache, so it notices when eos cloud's apt repository, the pinned `mcp-auth-proxy` image or the Debian base image stops working, even while nobody changes the repository. It needs no secrets.
 
 ## Deploy
 
