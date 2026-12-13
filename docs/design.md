@@ -1,6 +1,6 @@
 # Design: hosted eoscloud MCP endpoint
 
-Status: draft of 12 December 2026. The design was checked against the documentation and the source code of both programs. Nothing has been built or run yet. The section "Checked and not yet checked" says what rests on what.
+Status: draft of 12 December 2026. The design was checked against the documentation and the source code of both programs. Nothing has been built or run in Docker yet. The section "Checked and not yet checked" says what rests on what.
 
 ## Goal
 
@@ -35,7 +35,7 @@ eoscloud-mcp    ---- read-only tool set
 eos cloud API   ---- one Realm, credentials without roles
 ```
 
-One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub.
+One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub. On a server where nginx already serves ports 80 and 443, nginx holds the certificate instead; see "Behind nginx".
 
 ### Parts
 
@@ -69,6 +69,7 @@ Every flag of `mcp-auth-proxy` has an environment variable, and a flag wins over
 | --- | --- | --- |
 | `EXTERNAL_URL` | `https://HOST` | The public address, and the base of every OAuth URL. With `https://` the proxy orders a certificate for that host; with `http://` it serves plain HTTP |
 | `TLS_ACCEPT_TOS` | `1` | Accepts Let's Encrypt's terms. With an `https://` address the proxy does not start without it |
+| `NO_AUTO_TLS` | `true`, only behind nginx | Set by `compose.nginx.yaml`. No certificate and no port 443, although `EXTERNAL_URL` starts with `https://` |
 | `DATA_PATH` | `/data` | The volume |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From the GitHub OAuth app | Its callback URL is `https://HOST/.auth/github/callback` |
 | `GITHUB_ALLOWED_USERS` | The GitHub usernames that may sign in | Comma-separated, compared exactly. Never empty |
@@ -84,6 +85,15 @@ Every flag of `mcp-auth-proxy` has an environment variable, and a flag wins over
 | `EOS_MCP_ENABLED_TOOLS` | unset | Optional. Keeps only matching tools, for example `eos_compute_*,eos_object_storage_*,eos_whoami,eos_search` |
 | `EOS_MCP_MAX_RESPONSE_BYTES` | `120000` | The default is 262144 (256 KiB). Claude's hosted apps accept about 150,000 characters per tool result |
 | `EOS_MCP_ALLOW_LOCAL_FILES` | unset | Keeps `eos_compute_vm_push` from reading files on the server |
+
+### Behind nginx
+
+On a server where nginx already serves ports 80 and 443, nginx terminates TLS with its own certificate and forwards to the container. The container then serves plain HTTP on 127.0.0.1 only (`compose.nginx.yaml`, with `nginx.conf.example` as nginx's server block). Read in the source of `mcp-auth-proxy` 2.11.1, and tested as described under "Checked and not yet checked":
+
+- `NO_AUTO_TLS=true` keeps the proxy from ordering a certificate and from opening port 443, although `EXTERNAL_URL` starts with `https://`. Without it, and without `TLS_ACCEPT_TOS`, the proxy does not start.
+- The proxy builds every OAuth URL from `EXTERNAL_URL`, never from the request's host or scheme, so `EXTERNAL_URL` stays `https://HOST`. Its cookies are marked `Secure` because of that `https://`, which suits a browser that only talks to nginx over HTTPS.
+- MCP answers can be streams of server-sent events, so nginx must not buffer them and must not close a stream that is quiet for a while (`proxy_buffering off`, a long `proxy_read_timeout`).
+- The proxy does not trust forwarded headers (`TRUSTED_PROXIES` is unset), so its log shows the address that nginx connects from. nginx's access log has the person's address.
 
 ## Two sign-ins, kept apart
 
@@ -123,7 +133,12 @@ Read in the source code on 12 December 2026 (`eoscloud-mcp` 0.21.1, `mcp-auth-pr
 - Its tool filters: read-only mode keeps the 74 read-only tools and the login tools, and `EOS_MCP_DISABLED_TOOLS` removes login tools too.
 - Everything under "How the two programs work together", the proxy's paths and token lifetimes, the content of its data directory, and its behaviour with an empty GitHub allow-list.
 
-Not built and not run by anyone yet. The smoke test, the local check and the deployment settle these:
+Run on 13 December 2026 without Docker, with the real binaries of both programs, the entrypoint and nginx 1.22.1 in front with a test certificate:
+
+- Compose merges `compose.nginx.yaml` into a single port on 127.0.0.1 and `NO_AUTO_TLS=true`, also when `.env` names the file in `COMPOSE_FILE`.
+- Through nginx, a client registered itself, signed in with the password, approved the consent page and got a token, then listed the 74 read-only tools and called one. An event stream (`GET /mcp`) stayed open.
+
+Not built as an image and not run in a container by anyone yet. The smoke test, the local check and the deployment settle these:
 
 1. That the image builds from the notes in the image task.
 2. That a real sign-in from Claude and from Claude Code works against this pair.
@@ -145,6 +160,7 @@ Why nothing was run: the design was written in a workspace without a Docker engi
 | Decision | Default in this design |
 | --- | --- |
 | Hostname | To be chosen; written `HOST` here |
+| TLS | The proxy's own Let's Encrypt certificate; nginx in front where nginx already runs on the server |
 | Where the server runs | Any VM that meets the requirements; an eos cloud VM is fine |
 | Sign-in to the proxy | GitHub, with one allowed username |
 | Scope in eos cloud | One Realm, read-only |

@@ -10,6 +10,7 @@ The routine jobs for the hosted eoscloud MCP endpoint. `HOST` is the endpoint's 
   - `certs`: the Let's Encrypt certificate and its key;
   - `db`: the registered OAuth clients and their tokens;
   - `secret` and `private_key.pem`: the keys that sign cookies and tokens.
+- Behind nginx, `.env` sets `COMPOSE_FILE=compose.yaml:compose.nginx.yaml`, so every command below works unchanged. The certificate is then nginx's, renewed the way the server renews its other certificates; `certs` stays empty, and the endpoint listens on `127.0.0.1:8080` (or on `LOCAL_PORT` from `.env`).
 
 Run every command below in the checkout on the server unless a step says otherwise. After a change to `.env`, use `docker compose up -d`, which recreates the container with the new values; `docker compose restart` keeps the old ones.
 
@@ -135,7 +136,7 @@ docker compose logs --no-log-prefix --since 24h mcp \
   | grep '^{' | jq -c 'select(.subject) | {time, subject, method, path, status}'
 ```
 
-The lines of `eoscloud-mcp` itself start with `eoscloud-mcp:`. The logs rotate at 10 MB, with five files kept.
+The lines of `eoscloud-mcp` itself start with `eoscloud-mcp:`. The logs rotate at 10 MB, with five files kept. Behind nginx, the proxy logs the address that nginx connects from; nginx's access log has the person's address.
 
 On the eos cloud side, the audit log labels actions taken with Client Credentials, so calls can be traced there too, in the console or with the tool `eos_auditlog_list`.
 
@@ -162,7 +163,7 @@ curl -s https://HOST/.well-known/oauth-authorization-server
 
 These are the checks of Part 2 of `scripts/smoke.sh`, against the public URL:
 
-- `/healthz` prints `{"status":"ok"}` without `-k`. If not, check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`.
+- `/healthz` prints `{"status":"ok"}` without `-k`. If not, check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`. Behind nginx, `curl -s http://127.0.0.1:8080/healthz` on the server tells the two apart: if it answers, look at nginx (`nginx -t`, its error log). If `docker compose up` failed because ports 80 and 443 are taken, `COMPOSE_FILE` is missing from `.env`.
 - `POST /mcp` answers `401`, and its `WWW-Authenticate` header contains `resource_metadata=`.
 - The first `/.well-known/` document lists `authorization_servers`; the second has a `registration_endpoint` and `S256` in `code_challenge_methods_supported`. Every URL in them starts with `https://HOST`; if not, `EXTERNAL_URL` in `.env` is wrong.
 

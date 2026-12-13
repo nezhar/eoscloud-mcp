@@ -1,0 +1,16 @@
+# Override for a server where nginx already serves ports 80 and 443 and holds
+# the certificate. The endpoint then serves plain HTTP on 127.0.0.1 only, and
+# nginx forwards https://HOST to it; nginx.conf.example has the server block.
+#   docker compose -f compose.yaml -f compose.nginx.yaml up --build -d
+# Or set COMPOSE_FILE=compose.yaml:compose.nginx.yaml in .env, so that every
+# docker compose command uses both files. !override needs Docker Compose 2.24
+# or newer. EXTERNAL_URL in .env stays https://HOST: every OAuth URL that the
+# proxy hands out is built from it.
+services:
+  mcp:
+    ports: !override
+      # LOCAL_PORT in .env changes the port, for example when 8080 is taken.
+      - "127.0.0.1:${LOCAL_PORT:-8080}:80"
+    environment:
+      # No Let's Encrypt certificate and no listener on 443: nginx does TLS.
+      NO_AUTO_TLS: "true"

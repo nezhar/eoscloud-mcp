@@ -24,6 +24,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
+| `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `docs/operations.md` | Runbook |
 | `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
@@ -34,8 +35,10 @@ Copy `.env.example` to `.env` and fill it in. `.env` is git-ignored and never co
 
 | Key | Purpose |
 | --- | --- |
-| `EXTERNAL_URL` | The public address and the base of every OAuth URL. With `https://` the proxy gets a Let's Encrypt certificate for that host; with `http://` it serves plain HTTP |
-| `TLS_ACCEPT_TOS` | `1` accepts Let's Encrypt's terms. With an `https://` address the proxy does not start without it |
+| `EXTERNAL_URL` | The public address and the base of every OAuth URL. With `https://` the proxy gets a Let's Encrypt certificate for that host, unless it runs behind nginx; with `http://` it serves plain HTTP |
+| `TLS_ACCEPT_TOS` | `1` accepts Let's Encrypt's terms. With an `https://` address the proxy does not start without it, unless it runs behind nginx |
+| `COMPOSE_FILE` | Only behind nginx: `compose.yaml:compose.nginx.yaml`, so that every `docker compose` command uses both files |
+| `LOCAL_PORT` | Only behind nginx: the port on 127.0.0.1 that nginx forwards to; 8080 if unset |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | The GitHub OAuth app that signs people in. Its callback URL is `<EXTERNAL_URL>/.auth/github/callback` |
 | `GITHUB_ALLOWED_USERS` | Comma-separated GitHub usernames that may sign in, compared exactly. Never empty while GitHub sign-in is on: an empty list lets every GitHub account in |
 | `PASSWORD` | Password login, for local runs only. Leave it unset on the server |
@@ -98,6 +101,7 @@ Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8
 1. Over stdio, `eoscloud-mcp` in the image offers only tools marked read-only, among them `eos_whoami` and `eos_compute_vm_list`, and no login tools. It prints the number of tools with and without the restrictions (74 and 171 with `eoscloud-mcp` 0.21.1).
 2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
 3. The container refuses to start without a sign-in, with GitHub sign-in but no allow-list, and without read-only mode.
+4. With `compose.nginx.yaml` and an `https://` address, the endpoint serves plain HTTP on localhost without ordering a certificate, and its `WWW-Authenticate` header and both `/.well-known/` documents still use the `https://` address.
 
 It stops the stack again when it ends, also after a failed check, and keeps the volume. Exit status 0 means every check passed.
 
@@ -120,6 +124,23 @@ The proxy orders its certificate from Let's Encrypt on the first HTTPS request a
 
 - Claude: Customize > Connectors > Add custom connector, URL `https://HOST/mcp`, sign-in with OAuth, client registration automatic.
 - Claude Code: `claude mcp add --transport http eoscloud https://HOST/mcp`, then `/mcp` to sign in.
+
+### Behind nginx
+
+On a server where nginx already serves ports 80 and 443, nginx holds the certificate and forwards `https://HOST` to the endpoint, which then serves plain HTTP on 127.0.0.1 only:
+
+1. Get a certificate for `HOST` the way the server gets its other certificates, for example with certbot.
+2. Fill `.env` as above, but leave `TLS_ACCEPT_TOS` unset and add:
+
+   ```
+   COMPOSE_FILE=compose.yaml:compose.nginx.yaml
+   ```
+
+   Every `docker compose` command, including those in the runbook, then uses `compose.nginx.yaml` as well. It publishes the endpoint on `127.0.0.1:8080` (`LOCAL_PORT` in `.env` changes the port) and sets `NO_AUTO_TLS=true`, so the proxy orders no certificate. `EXTERNAL_URL` stays `https://HOST`, because the proxy builds every OAuth URL from it.
+3. `docker compose up --build -d`. On the server, `curl -s http://127.0.0.1:8080/healthz` prints `{"status":"ok"}`.
+4. Copy `nginx.conf.example` to `/etc/nginx/conf.d/HOST.conf`, replace `HOST`, and run `nginx -t && systemctl reload nginx`. The server block turns off buffering and lets a stream stay quiet for up to an hour before nginx closes it, which MCP's event streams need.
+
+Then `curl -s https://HOST/healthz` prints `{"status":"ok"}`, and clients connect as above. This assumes that nginx runs on the host itself. If nginx runs in a container, 127.0.0.1 is that container's own address, and the two containers need a common Docker network instead.
 
 Updates, credential rotation, access changes, backups, logs and troubleshooting are in the runbook, [docs/operations.md](docs/operations.md).
 
