@@ -155,7 +155,7 @@ On the eos cloud side, the audit log labels actions taken with Client Credential
 
 ## 6. Someone unexpected signed in, or a secret leaked
 
-Work through every step. Starting the endpoint again before step 4 lets everyone who was signed in back in, because sessions survive a restart.
+Work through every step. Starting the endpoint again before step 4 lets everyone who was signed in back in, because sessions survive a restart. With the write endpoint on, follow "Operating it" in `docs/write-endpoint.md` as well.
 
 1. Save the log, then stop the endpoint. `stop` keeps the containers, so their logs stay too, and the volume:
 

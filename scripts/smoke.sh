@@ -167,6 +167,27 @@ else
 fi
 printf 'info  restricted server offers %s tools (74 expected with eoscloud-mcp 0.21.1)\n' "$n"
 
+# The tool set of the optional write endpoint, as .env.write.example sets it:
+# compute, buckets, eos_whoami and eos_search, without deleting, running
+# commands, pushing files, restoring snapshots or cutting power.
+write_enabled=$(sed -n 's/^EOS_MCP_ENABLED_TOOLS=//p' .env.write.example)
+write_disabled=$(sed -n 's/^EOS_MCP_DISABLED_TOOLS=//p' .env.write.example)
+write=$(tools_list -e EOS_MCP_ENABLED_TOOLS="$write_enabled" -e EOS_MCP_DISABLED_TOOLS="$write_disabled")
+w=$(printf '%s' "$write" | jq '.result.tools | length' 2>/dev/null || true)
+if [ -z "$w" ] || [ "$w" = null ] || [ "$w" -eq 0 ]; then
+    fail "no tool list for the write endpoint's settings"
+else
+    outside=$(printf '%s' "$write" | jq -r '[.result.tools[].name | select(test("^(eos_compute_|eos_object_storage_bucket_|eos_whoami$|eos_search$)") | not)] | join(", ")')
+    removed=$(printf '%s' "$write" | jq -r '[.result.tools[].name | select(test("_delete$|^eos_compute_vm_(exec|push|snapshot_restore|force_power_off)$|^eos_log(in_start|in_complete|out)$"))] | join(", ")')
+    if [ -z "$outside" ] && [ -z "$removed" ] \
+        && printf '%s' "$write" | jq -e '[.result.tools[].name] | index("eos_compute_vm_create")' >/dev/null; then
+        pass "the write endpoint's tool set is compute and buckets, without the removed tools"
+    else
+        fail "the write endpoint's tool set is wrong; outside compute and buckets: ${outside:-none}; removed tools offered: ${removed:-none}"
+    fi
+fi
+printf 'info  write endpoint offers %s tools (96 expected with eoscloud-mcp 0.21.1)\n' "${w:-no answer, so an unknown number of}"
+
 unrestricted=$(tools_list)
 all=$(printf '%s' "$unrestricted" | jq '.result.tools | length' 2>/dev/null || true)
 printf 'info  unrestricted server offers %s tools (171 expected with eoscloud-mcp 0.21.1)\n' "${all:-no answer, so an unknown number of}"

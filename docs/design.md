@@ -165,7 +165,7 @@ Why nothing ran in Docker: the work was done in a workspace without a Docker eng
 
 ## Later options
 
-- **Write access** on a second hostname, with its own credentials (specific roles such as Compute VM Manager), its own allow-list, the riskiest tools still removed, and clients set to ask before every call that changes something.
+- **Write access** on a second hostname, with its own credentials (specific roles such as Compute VM Manager), its own allow-list, the riskiest tools still removed, and clients set to ask before every call that changes something. Prepared as an optional, separate service: `compose.write.yaml` and [write-endpoint.md](write-endpoint.md).
 - **A separate eos identity per person.** `eoscloud-mcp` exports its tools as a Go package (`go.eoscloud.io/eoscloud-mcp/pkg/tools`), which a Go service can register on its own mcp-go server with a client built for each person. That removes the shared identity and needs its own design.
 - **Upstream.** Ask eos cloud for a built-in HTTP transport.
 - **A fixed token instead of OAuth.** A plain stdio-to-HTTP bridge with a bearer token works where Claude's dialog offers request headers. Anthropic's documentation describes those as a beta for a limited set of organizations, so this design does not depend on them.
