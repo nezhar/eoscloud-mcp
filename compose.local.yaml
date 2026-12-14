@@ -2,6 +2,12 @@
 #   docker compose -f compose.yaml -f compose.local.yaml up --build -d
 # !override needs Docker Compose 2.24 or newer. Values under environment win
 # over .env. local-test is not a secret: the port is bound to localhost only.
+#
+# A project of its own: a local run on a server never replaces the endpoint
+# that runs there, and keeps its sign-ins in a volume of its own,
+# eoscloud-mcp-remote-local_proxy-data.
+name: eoscloud-mcp-remote-local
+
 services:
   mcp:
     ports: !override

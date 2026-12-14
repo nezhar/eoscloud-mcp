@@ -107,6 +107,29 @@ check_secret_file() {
 
 check_secret_file .env
 
+# Compose reads $NAME in an unquoted or double-quoted value as a variable and
+# changes the value; $$ stands for one $. Only the keys are printed.
+check_dollars() {
+    dollar_keys=$(awk '
+        /^[[:space:]]*#/ { next }
+        match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+            key = substr($0, 1, RLENGTH - 1)
+            sub(/^[[:space:]]*export[[:space:]]+/, "", key)
+            gsub(/[[:space:]]/, "", key)
+            value = substr($0, RLENGTH + 1)
+            sub(/^[[:space:]]*/, "", value)
+            gsub(/\$\$/, "", value)
+            if (substr(value, 1, 1) != "\047" && index(value, "$") > 0) printf "%s ", key
+        }' "$1")
+    if [ -n "$dollar_keys" ]; then
+        fail "a \$ outside single quotes in the value of: ${dollar_keys% }; write KEY='value' in $1"
+    else
+        pass "no value in $1 has a \$ outside single quotes"
+    fi
+}
+
+check_dollars .env
+
 # The merged configuration, as Compose will start it. It holds the secrets, so
 # it stays in $tmp and only jq reads it.
 if ! docker compose config --format json >"$tmp/config.json" 2>/dev/null; then
@@ -180,6 +203,48 @@ if ! command -v ss >/dev/null 2>&1; then
     info "ss is missing, so the ports were not checked"
 fi
 
+# Reads nginx -T and prints "NAME TARGET" for each proxy_pass of each server
+# block, once for every name in its server_name, or "NAME -" for a block
+# without proxy_pass. Comments and quotes are dropped.
+nginx_targets() {
+    awk '
+        function emit(  a, b, na, nb, x, y) {
+            na = split(names, a, " ")
+            nb = split(targets, b, " ")
+            for (x = 1; x <= na; x++) {
+                if (nb == 0) print a[x], "-"
+                for (y = 1; y <= nb; y++) print a[x], b[y]
+            }
+        }
+        {
+            gsub(/"[^"]*#[^"]*"/, "x")
+            gsub(/\047[^\047]*#[^\047]*\047/, "x")
+            sub(/#.*/, "")
+            gsub(/["\047]/, "")
+            gsub(/[{};]/, " & ")
+            n = split($0, t, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                w = t[i]
+                if (w == "") continue
+                if (w == "{") {
+                    depth++
+                    if (stmt[1] == "server" && ns == 1 && server == 0) { server = depth; names = ""; targets = "" }
+                    ns = 0
+                } else if (w == "}") {
+                    if (depth == server) { emit(); server = 0 }
+                    depth--
+                    ns = 0
+                } else if (w == ";") {
+                    if (server && stmt[1] == "server_name") for (j = 2; j <= ns; j++) names = names " " stmt[j]
+                    if (server && stmt[1] == "proxy_pass") targets = targets " " stmt[2]
+                    ns = 0
+                } else {
+                    stmt[++ns] = w
+                }
+            }
+        }'
+}
+
 # Checks a service that nginx forwards to: its port on 127.0.0.1 and, as root,
 # nginx's server block for its host name. $2 is the host name, $3 the setting
 # in .env that changes the port.
@@ -205,19 +270,25 @@ check_behind_nginx() {
     fi
 
     if [ "$(id -u)" = 0 ] && command -v nginx >/dev/null 2>&1 && [ -n "$name" ]; then
-        if [ ! -f "$tmp/nginx.conf" ]; then
-            nginx -T >"$tmp/nginx.conf" 2>/dev/null || true
+        if [ ! -f "$tmp/nginx.targets" ]; then
+            nginx -T 2>/dev/null | nginx_targets >"$tmp/nginx.targets" || true
         fi
-        name_re=$(printf '%s' "$name" | sed 's/\./\\./g')
-        if grep -Eq "server_name[^;]*[[:space:]]${name_re}[[:space:];]" "$tmp/nginx.conf"; then
-            pass "$service: nginx has a server block for $name"
-            if grep -Eq "proxy_pass[[:space:]]+http://127\.0\.0\.1:${local_port}[[:space:];/]" "$tmp/nginx.conf"; then
-                pass "$service: nginx forwards to 127.0.0.1:$local_port"
-            else
-                fail "$service: no proxy_pass to http://127.0.0.1:$local_port in nginx's configuration"
-            fi
-        else
+        if ! awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$tmp/nginx.targets"; then
             info "$service: nginx has no server block for $name yet; nginx.conf.example has one"
+            return 0
+        fi
+        pass "$service: nginx has a server block for $name"
+        targets=$(awk -v n="$name" '$1 == n && $2 != "-" { print $2 }' "$tmp/nginx.targets" | sort -u)
+        forwards=
+        for target in $targets; do
+            case "$target" in
+                "http://127.0.0.1:$local_port" | "http://127.0.0.1:$local_port/"*) forwards=1 ;;
+            esac
+        done
+        if [ -n "$forwards" ]; then
+            pass "$service: nginx forwards $name to 127.0.0.1:$local_port"
+        else
+            fail "$service: nginx forwards $name to $(printf '%s' "${targets:-nothing}" | tr '\n' ' '), not to http://127.0.0.1:$local_port (a proxy_pass through an upstream block or in an included file has to be checked by hand)"
         fi
     fi
 }

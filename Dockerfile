@@ -5,21 +5,36 @@
 # sign-in. When you change a version, update the section "Versions" in
 # README.md too.
 ARG MCP_AUTH_PROXY_VERSION=2.11.1
+# The digest of the image index behind the tag above; a tag can be moved, a
+# digest cannot. Update both together.
+ARG MCP_AUTH_PROXY_DIGEST=sha256:2939ee28e7f71e096c4bd4795bcd9449c865dad9b8e7b1ec5f528c364af20265
 ARG EOSCLOUD_MCP_VERSION=0.21.1
+# The fingerprint of the key that signs eos cloud's apt repository. The key
+# comes from the same host as the packages, so the build checks it against
+# this value instead of trusting whatever that host serves.
+ARG EOSCLOUD_APT_KEY_FINGERPRINT=1D393D4408F6FFE5FDA9D7320FB2C77F8EE487A7
 
 # mcp-auth-proxy is a static Go binary; only the binary is taken from the
 # official image (Debian 12, root, Node.js and Python are left behind).
-FROM ghcr.io/sigbit/mcp-auth-proxy:${MCP_AUTH_PROXY_VERSION} AS proxy
+FROM ghcr.io/sigbit/mcp-auth-proxy:${MCP_AUTH_PROXY_VERSION}@${MCP_AUTH_PROXY_DIGEST} AS proxy
 
-# The signing key of eos cloud's apt repository, dearmored in its own stage
-# so that curl and gpg stay out of the final image.
+# The signing key of eos cloud's apt repository, checked and dearmored in its
+# own stage so that curl and gpg stay out of the final image.
 FROM debian:trixie-slim AS apt-key
+ARG EOSCLOUD_APT_KEY_FINGERPRINT
 SHELL ["/bin/sh", "-eux", "-c"]
 # hadolint ignore=DL3008
 RUN apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl gpg; \
     rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/eos.asc https://apt.eoscloud.io/eos.asc; \
+    gpg --show-keys --with-colons /tmp/eos.asc > /tmp/eos.keys; \
+    keys=$(grep -c '^pub:' /tmp/eos.keys || true); \
+    fpr=$(awk -F: '/^fpr:/ { print $10; exit }' /tmp/eos.keys); \
+    if [ "$keys" != 1 ] || [ "$fpr" != "$EOSCLOUD_APT_KEY_FINGERPRINT" ]; then \
+        echo "eos cloud's apt key changed: $keys key(s), first fingerprint $fpr" >&2; \
+        exit 1; \
+    fi; \
     gpg --dearmor -o /eoscloud.gpg /tmp/eos.asc
 
 FROM debian:trixie-slim

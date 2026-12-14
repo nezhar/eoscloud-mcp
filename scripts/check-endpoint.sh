@@ -101,7 +101,7 @@ elif [ "$code" = 000 ]; then
     exit 1
 elif [ "$code" = 502 ] || [ "$code" = 503 ] || [ "$code" = 504 ]; then
     fail "GET /healthz returned $code: nginx answers, but the endpoint behind it does not"
-    printf '\ncheck-endpoint.sh: stopped; on the server, check docker compose ps and curl -s http://127.0.0.1:8080/healthz\n'
+    printf '\ncheck-endpoint.sh: stopped; on the server, check docker compose ps and curl -s http://127.0.0.1:8180/healthz (or the port in LOCAL_PORT)\n'
     exit 1
 else
     fail "GET /healthz returned $code: $(excerpt "$tmp/healthz")"
@@ -174,7 +174,11 @@ case "$metadata_url" in
         fail "WWW-Authenticate has no resource_metadata, so clients cannot find the sign-in"
         metadata_url=$base/.well-known/oauth-protected-resource/mcp
         ;;
-    *) fail "WWW-Authenticate points to $metadata_url, which is not under $base; check EXTERNAL_URL in .env" ;;
+    *)
+        fail "WWW-Authenticate points to $metadata_url, which is not under $base; check EXTERNAL_URL in .env"
+        # Only addresses under $base are fetched.
+        metadata_url=$base/.well-known/oauth-protected-resource/mcp
+        ;;
 esac
 
 code=$(status -o /dev/null -X POST -H 'Authorization: Bearer not-a-token' \
