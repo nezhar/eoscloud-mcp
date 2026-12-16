@@ -27,6 +27,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `compose.write.yaml`, `.env.write.example`, `docs/write-endpoint.md` | Optional second endpoint with tools that change resources, off unless turned on |
+| `docs/railway.md` | Guide for running the endpoint on Railway instead of a server |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
 | `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
@@ -66,7 +67,7 @@ The CI workflow pins its one action, `actions/checkout`, to v7.0.1 by commit (`3
 
 ## Image
 
-`docker build -t eoscloud-mcp-remote:local .` builds the image. It runs as the user `mcp` (uid 10001) and keeps its state in the volume `/data`. Its entrypoint, `docker-entrypoint.sh`, refuses to start when:
+`docker build -t eoscloud-mcp-remote:local .` builds the image. It runs as the user `mcp` (uid 10001) and keeps its state in `/data`, where Compose mounts a volume. Started as root, as on Railway, its entrypoint, `docker-entrypoint.sh`, first hands the files on a volume mounted at `/data` to uid 10001, and nothing else, then runs everything as that user, with `no_new_privs`. It refuses to start when:
 
 - only one of `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` is set, because the proxy turns GitHub sign-in on only with both;
 - no sign-in is configured (`PASSWORD`, `PASSWORD_HASH` and `GITHUB_CLIENT_ID` are all empty or blank);
@@ -77,6 +78,8 @@ The CI workflow pins its one action, `actions/checkout`, to v7.0.1 by commit (`3
 - `EOS_MCP_ENABLED_TOOLS` or `EOS_MCP_DISABLED_TOOLS` holds anything besides tool names and the wildcards `*` and `?`, separated by commas, because the next check could not read other patterns the way `eoscloud-mcp` does;
 - a login tool (`eos_login_start`, `eos_login_complete`, `eos_logout`) would be offered, because it would let anyone who signs in attach another eos cloud identity;
 - `PASSWORD` is shorter than 20 characters and `EXTERNAL_URL` is anything but `http://localhost` or `http://127.0.0.1` (with any port, in any letter case);
+- it cannot write to `/data`;
+- it runs on Railway with a setting that does not work there (see [docs/railway.md](docs/railway.md));
 - it is given arguments, which would bypass these checks.
 
 A healthy start writes a line like `eoscloud-mcp: 99 tools removed by EOS_MCP_READ_ONLY/EOS_MCP_ENABLED_TOOLS/EOS_MCP_DISABLED_TOOLS (72 remaining)` to the container log. Then `GET /healthz` answers `200`, and `/mcp` answers `401` without a token.
@@ -116,10 +119,11 @@ Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8
 2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, passes `scripts/check-endpoint.sh`, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
 3. A complete configuration starts, and the container refuses to start, with the entrypoint's message, for each of the faults listed under "Image" that can be set from outside: no sign-in, a GitHub client ID without its secret, no allow-list, no read-only mode, no eos cloud credentials, login tools offered, a tool pattern with `[...]`, and a short password on a public address, also when it is spelled `HTTPS://`.
 4. `compose.nginx.yaml` publishes one port, on 127.0.0.1 only. With it and an `https://` address, the endpoint serves plain HTTP without ordering a certificate, and its `WWW-Authenticate` header and both `/.well-known/` documents still use the `https://` address.
+5. As on Railway: started as root with a volume that already holds files of another user and a link to a file outside it, the endpoint answers `/healthz` on `PORT`, also for Railway's health check host. `mcp-auth-proxy` and `eoscloud-mcp` run as uid and gid 10001, without supplementary groups, with `no_new_privs` and not under a root shell; every file on the volume belongs to uid 10001, and the file the link points to does not. Each Railway setting that would not work stops the start with the matching message: a volume without `RAILWAY_RUN_UID=0`, automatic TLS, an `http://` address, a `PORT` that is no port number, `LISTEN` on another port or on loopback only, and a volume mounted elsewhere.
 
 It stops its stack again when it ends, also after a failed check or an interruption, and keeps its volume. Exit status 0 means every check passed.
 
-GitHub Actions runs it too, with `shellcheck`, from `.github/workflows/ci.yaml`: on pushes to `main`, on pull requests, and every Monday. The weekly run builds without cache, so it notices when eos cloud's apt repository, the pinned `mcp-auth-proxy` image or the Debian base image stops working, even while nobody changes the repository. It needs no secrets.
+GitHub Actions runs it too, with `shellcheck` and a check that the `Dockerfile` does not contain the word "volume", which Railway's build refuses, from `.github/workflows/ci.yaml`: on pushes to `main`, on pull requests, and every Monday. The weekly run builds without cache, so it notices when eos cloud's apt repository, the pinned `mcp-auth-proxy` image or the Debian base image stops working, even while nobody changes the repository. It needs no secrets.
 
 ## Deploy
 
@@ -177,6 +181,10 @@ On a server where nginx already serves ports 80 and 443, nginx holds the certifi
 Then `sh scripts/check-endpoint.sh https://HOST` passes from another machine, and clients connect as above. This assumes that nginx runs on the host itself. If nginx runs in a container, 127.0.0.1 is that container's own address, and the two containers need a common Docker network instead.
 
 Updates, credential rotation, access changes, backups, logs and troubleshooting are in the runbook, [docs/operations.md](docs/operations.md).
+
+### On Railway
+
+Instead of a server, the endpoint can run as a Railway service, which serves HTTPS itself: no server, no DNS record for Let's Encrypt and no nginx, but less hardening, and Railway holds the secrets. [docs/railway.md](docs/railway.md) has the trade-offs, the variables and the steps.
 
 ## Write endpoint
 

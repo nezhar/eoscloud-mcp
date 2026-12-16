@@ -100,8 +100,8 @@ elif [ "$code" = 000 ]; then
     printf '\ncheck-endpoint.sh: stopped, because %s does not answer\n' "$base"
     exit 1
 elif [ "$code" = 502 ] || [ "$code" = 503 ] || [ "$code" = 504 ]; then
-    fail "GET /healthz returned $code: nginx answers, but the endpoint behind it does not"
-    printf '\ncheck-endpoint.sh: stopped; on the server, check docker compose ps and curl -s http://127.0.0.1:8180/healthz (or the port in LOCAL_PORT)\n'
+    fail "GET /healthz returned $code: the front end (nginx, or Railway's edge) answers, but the endpoint behind it does not"
+    printf '\ncheck-endpoint.sh: stopped; on the server, check docker compose ps and curl -s http://127.0.0.1:8180/healthz (or the port in LOCAL_PORT); on Railway, check railway logs\n'
     exit 1
 else
     fail "GET /healthz returned $code: $(excerpt "$tmp/healthz")"

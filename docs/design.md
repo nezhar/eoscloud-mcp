@@ -35,7 +35,7 @@ eoscloud-mcp    ---- read-only tool set
 eos cloud API   ---- one Realm, credentials without roles
 ```
 
-One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub. On a server where nginx already serves ports 80 and 443, nginx holds the certificate instead; see "Behind nginx".
+One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub. On a server where nginx already serves ports 80 and 443, nginx holds the certificate instead; see "Behind nginx". Without a server, the same image can run on Railway; see "On Railway".
 
 ### Parts
 
@@ -55,7 +55,7 @@ Read in the source of `mcp-auth-proxy` 2.11.1:
 - The child process inherits the proxy's environment. That is how the `EOS_*` keys in `.env` reach `eoscloud-mcp`. Its log output appears in the container log.
 - If `eoscloud-mcp` exits with an error, the proxy exits too, and Docker's restart policy brings both back.
 - The proxy does not pass on the usage instructions that `eoscloud-mcp` sends to a client when it connects. Tool names, descriptions and annotations do arrive.
-- `GET /healthz` answers 200. The proxy shuts down cleanly on SIGINT only.
+- `GET /healthz` answers 200; over plain HTTP for any host name. The proxy shuts down cleanly on SIGINT only, and exits at once on SIGTERM.
 
 ### Start-up checks
 
@@ -69,7 +69,11 @@ The image refuses to start when:
 - a tool list holds anything besides names, `*` and `?`, which the next check could not read the way `eoscloud-mcp` does;
 - a login tool would be offered, which would let anyone who signs in attach another eos cloud identity;
 - a password shorter than 20 characters is set for any address but `http://localhost` or `http://127.0.0.1`;
+- it cannot write to the data directory;
+- on Railway (`RAILWAY_ENVIRONMENT_ID` is set): automatic TLS is on or certificate files are set, `EXTERNAL_URL` is not `https://`, `PORT` is not a port number, `LISTEN` is anything but `PORT` on every address, or the volume is mounted elsewhere than the data directory;
 - it is given arguments, which would bypass these checks.
+
+Started as root, which only Railway needs, the entrypoint first gives the files on the volume to uid 10001 and starts itself again as that user, without supplementary groups and with `no_new_privs`; every check and both programs run as uid 10001. Root changes owners only when the data directory is the volume, at the path Railway names (or `/data`) and with something mounted there, and only on that file system (`find -xdev`, links not followed). So a wrong `DATA_PATH` cannot hand a system directory to uid 10001, and without a volume root changes nothing.
 
 ### Configuration of the proxy
 
@@ -105,6 +109,17 @@ On a server where nginx already serves ports 80 and 443, nginx terminates TLS wi
 - MCP answers can be streams of server-sent events, so nginx must not buffer them and must not close a stream that is quiet for a while (`proxy_buffering off`, a long `proxy_read_timeout`).
 - The proxy does not trust forwarded headers (`TRUSTED_PROXIES` is unset), so its log shows the address that nginx connects from. nginx's access log has the person's address.
 
+### On Railway
+
+Railway builds the same `Dockerfile` and runs the image as one service, with HTTPS on its edge; [railway.md](railway.md) has the steps and what is weaker than on a server. From Railway's documentation of 16 December 2026, unless a point names another source:
+
+- Railway refuses to build a `Dockerfile` with a `VOLUME` instruction. Its documentation does not say so; Railway's support forum does, with the errors "The `VOLUME` keyword is banned in Dockerfiles. Use Railway volumes instead." and "dockerfile invalid: docker VOLUME at Line 61 is not supported, use Railway Volumes" (station.railway.com, questions `build-from-dockerfile-error-the-volume-8a90b885` and `railway-observatory-volume-data-recovery-20428aeb`). In the first, the error came from a Compose file used as the Dockerfile, in which Railway's staff pointed to the word. Whether the check also matches comments is not known. So the image declares no volume, and the word stays out of the `Dockerfile` altogether; Compose mounts its named volume on `/data` all the same.
+- Railway mounts its volumes as root. An image with another user cannot write to them unless the container starts as root, `RAILWAY_RUN_UID=0`. The entrypoint uses that only to hand `/data` to uid 10001 (see "Start-up checks").
+- The domain sends traffic to the port given when it is created (`railway domain --port 8080`), and the deploy health check goes to the port in `PORT`; both are 8080. The entrypoint sets `LISTEN=:$PORT`, and `NO_AUTO_TLS=true` keeps the proxy on plain HTTP as behind nginx. The service's settings name `/healthz` as the health check, which the proxy answers for Railway's host name `healthcheck.railway.app` too.
+- Railway's per-service configuration file, `railway.json`, is deprecated, new services cannot use it, and it stops being read on 1 January 2027. Its successor, `.railway/railway.ts`, needs Node.js; so the guide sets the health check and the restart policy in the dashboard.
+- A deployment is stopped with SIGTERM. The proxy then exits at once; its token store, bbolt, has written every change to disk before answering, so nothing is lost but requests in flight.
+- A service with a volume has one instance and a short downtime on each deploy.
+
 ## Two sign-ins, kept apart
 
 1. **Client to proxy.** OAuth 2.1 with PKCE (S256). The client registers itself with the proxy (`/.idp/register`) and sends the person to the proxy's sign-in page. The proxy sends them on to GitHub and lets in only the usernames in `GITHUB_ALLOWED_USERS`. Requests without a valid token get a 401 whose `WWW-Authenticate` header points to `/.well-known/oauth-protected-resource`, which is how clients find the sign-in. Access tokens are valid for up to 24 hours. Each renewal also hands out a new refresh token valid for another 30 days, so a session that is used at least once every 30 days does not end by itself.
@@ -119,7 +134,7 @@ The second identity is shared: whoever passes the first sign-in sees what the se
 - **Least privilege.** Credentials for one Realm without roles, a read-only tool set, no login tools, no access to local files.
 - **What "read-only" includes.** The 74 read-only tools cover compute and object storage, and also the audit log, billing, invoices, members and the list of client credentials. What the roles-less identity may actually read there is found out in the local check; `EOS_MCP_ENABLED_TOOLS` narrows the set if wanted.
 - **Keys in read-only answers.** Two of the 74, `eos_object_storage_user_get` and `eos_object_storage_user_list`, return eos cloud's object storage user unfiltered, and the SDK's model of it has `access_key` and `secret_key`. Only the reset call is known to fill `secret_key`. If get or list fill it too, everyone on the allow-list could read S3 keys that write to buckets, which would undo read-only. So `.env.example` leaves both tools out, and they stay out until eos cloud confirms that get and list never return the secret.
-- **Secrets.** Only in `.env` on the server and in a password manager. Not in the repository, not on the board, not in a URL. Both programs share one container, so each can read the other's environment.
+- **Secrets.** Only in `.env` on the server (or in sealed variables on Railway) and in a password manager. Not in the repository, not on the board, not in a URL. Both programs share one container, so each can read the other's environment.
 - **Text from others.** Tool output contains text that other people can write, such as resource names, descriptions and audit log entries. With a read-only tool set the worst case is misleading output, not a changed resource.
 - **Ending access.** The allow-list is checked only at sign-in. Removing a username stops new sign-ins, but a session that exists keeps working: its access token for up to 24 hours, and through renewal for as long as it is used at least once every 30 days. So removing someone also needs this step: to end every session at once, delete `db`, `secret` and `private_key.pem` from the volume and restart. Deleting the Client Credentials in eos cloud cuts the endpoint's access whatever happens on the server.
 - **Expiry.** The Client Credentials expire on the date set when they are created. The runbook holds the date and the rotation steps.
@@ -153,6 +168,8 @@ Reviewed on 14 December 2026 by three independent reviews (image and Compose, te
 
 A second round of two reviews on the same day (code and scripts, documentation) found that the smoke test's reference configuration could not start, so its refusal cases passed for the wrong reason; the smoke test now checks that the reference starts and that each refusal is the entrypoint's. The tool lists are limited to names, `*` and `?`, where shell and Go patterns agree; the short-password rule covers every address but localhost; the incident steps keep the logs; and the object storage user tools are left out (see Security). The start-up checks were tried with 30 configurations.
 
+On 16 December 2026, Railway support was added and tried the same way, with the real binaries and a stand-in for Docker that runs them as uid 10001, or as root on a volume that belongs to root and already holds files: started as root, both programs ran as uid and gid 10001 without supplementary groups and with `no_new_privs`, the files on the volume went to uid 10001 while the target of a link on it kept its owner, the health check answered on `PORT`, and each Railway setting that would not work stopped the start with its own message. Two reviews on the same day (code and scripts, documentation) found that `railway.json` is deprecated, that the step as root could change owners outside the volume, and that some Railway settings got through; `railway.json` was dropped for dashboard settings, the step as root only touches a mounted volume at Railway's path, and the start-up checks were tried with 82 configurations, the risky ones with stand-ins for `find`, `chown` and `chmod`. With the drop to uid 10001, its group, its `exec`, `no_new_privs`, the `LISTEN` default or the walk over the volume's files taken out of the entrypoint, the smoke test failed.
+
 Not built as an image and not run in a container by anyone yet. The smoke test, the local check and the deployment settle these:
 
 1. That the image builds (`docker build`, and in CI).
@@ -160,6 +177,7 @@ Not built as an image and not run in a container by anyone yet. The smoke test, 
 3. That credentials without roles can read what the tools list, and cannot change anything.
 4. That the automatic certificate works in this container setup.
 5. That the container runs with the hardening options of the Compose file.
+6. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
 Why nothing ran in Docker: the work was done in a workspace without a Docker engine. The first build is the smoke test on a machine with Docker, or the CI run once the repository is on GitHub.
 
@@ -176,7 +194,7 @@ Why nothing ran in Docker: the work was done in a workspace without a Docker eng
 | --- | --- |
 | Hostname | To be chosen; written `HOST` here |
 | TLS | The proxy's own Let's Encrypt certificate; nginx in front where nginx already runs on the server |
-| Where the server runs | Any VM that meets the requirements; an eos cloud VM is fine |
+| Where it runs | Any VM that meets the requirements (an eos cloud VM is fine), or Railway ([railway.md](railway.md)) |
 | Sign-in to the proxy | GitHub, with one allowed username |
 | Scope in eos cloud | One Realm, read-only |
 | Tool set | All read-only tools; narrowed after the local check if wanted |

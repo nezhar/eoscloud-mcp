@@ -31,6 +31,16 @@ jobs:
           persist-credentials: false
       - name: Run shellcheck
         run: shellcheck docker-entrypoint.sh scripts/*.sh
+      # Railway refuses to build a Dockerfile with a VOLUME instruction, and its
+      # check may match the word elsewhere too (docs/design.md, "On Railway"),
+      # so the word is kept out of the Dockerfile altogether, comments included.
+      - name: Check that Railway can build the Dockerfile
+        run: |
+          test -f Dockerfile
+          if grep -in volume Dockerfile; then
+            echo "Dockerfile: the word above makes Railway refuse the build" >&2
+            exit 1
+          fi
 
   smoke:
     name: Image and smoke test
