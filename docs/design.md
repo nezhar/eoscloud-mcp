@@ -1,6 +1,6 @@
 # Design: hosted eoscloud MCP endpoint
 
-Status: draft of 12 December 2026, updated on 14 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Nothing has been built or run in Docker yet. The section "Checked and not yet checked" says what rests on what.
+Status: draft of 12 December 2026, updated on 16 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Nothing has been built or run in Docker or Podman yet. The section "Checked and not yet checked" says what rests on what.
 
 ## Goal
 
@@ -41,9 +41,9 @@ One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/m
 
 | Part | Choice | Notes |
 | --- | --- | --- |
-| Server | A small Linux VM with a public IPv4 address, Docker Engine and the Compose plugin | Inbound TCP 80 and 443 open to the internet |
-| Image | Built from the repository's `Dockerfile` on `debian:trixie-slim` | `eoscloud-mcp` 0.21.1 from eos cloud's signed apt repository (Debian 13 only); the static binary `/usr/local/bin/mcp-auth-proxy` copied from `ghcr.io/sigbit/mcp-auth-proxy:2.11.1`. The official proxy image is not used as the base: it is Debian 12, runs as root and carries Node.js and Python |
-| Process | `docker-entrypoint.sh` checks the configuration, then runs `mcp-auth-proxy -- eoscloud-mcp` | Non-root user; ports 80 and 443 inside the container |
+| Server | A small Linux VM with a public IPv4 address, Docker Engine and the Compose plugin, or Podman with Docker Compose (see "With Podman") | Inbound TCP 80 and 443 open to the internet |
+| Image | Built from the repository's `Dockerfile` on `docker.io/library/debian:trixie-slim` | `eoscloud-mcp` 0.21.1 from eos cloud's signed apt repository (Debian 13 only); the static binary `/usr/local/bin/mcp-auth-proxy` copied from `ghcr.io/sigbit/mcp-auth-proxy:2.11.1`. The official proxy image is not used as the base: it is Debian 12, runs as root and carries Node.js and Python |
+| Process | `docker-entrypoint.sh` checks the configuration, then runs `mcp-auth-proxy -- eoscloud-mcp` | Non-root user without capabilities; ports 80 and 443 inside the container, which `net.ipv4.ip_unprivileged_port_start=0` in the container's own network namespace allows |
 | State | A named volume at `/data` | `certs` (the certificate), `db` (OAuth clients and tokens), `secret` and `private_key.pem` (signing keys). Losing it signs every client out |
 | Configuration | `.env` on the server, mode 600, never committed | `.env.example` in the repository lists every key |
 
@@ -120,6 +120,18 @@ Railway builds the same `Dockerfile` and runs the image as one service, with HTT
 - A deployment is stopped with SIGTERM. The proxy then exits at once; its token store, bbolt, has written every change to disk before answering, so nothing is lost but requests in flight.
 - A service with a volume has one instance and a short downtime on each deploy.
 
+### With Podman
+
+The same image and Compose files run under Podman, with Docker Compose as the provider of `podman compose`; README.md, "With Podman", has the setup. Where Podman differs, checked against its source and issue tracker on 16 December 2026:
+
+- Docker lowers `net.ipv4.ip_unprivileged_port_start` to 0 in every container with its own network namespace; Podman leaves the kernel's 1024. As uid 10001 without capabilities, the proxy could then not listen on 80 and 443. `compose.yaml` sets the value itself, which changes nothing under Docker and nothing outside the container.
+- buildah, Podman's builder, writes OCI images by default and leaves `SHELL` out of them: older versions ignore it, so `RUN` would lose `-eux`. Every `RUN` sets it itself.
+- Images that Docker Compose builds through Podman's API are named `docker.io/library/…` unless the name has a registry, and `podman run` may not find them by the short name; the images are named `localhost/eoscloud-mcp-remote:…`. The proxy image is pulled by its digest alone, which is what Docker uses anyway when a reference has both, and the entrypoint's mode is set in a `RUN`; Podman 3.2 and older refused one or the other, and every builder reads these.
+- podman-compose reads `!override` from version 1.4 on, and together with `extends` (in `compose.write.yaml`) from 1.6; it cannot run the scripts, which read `config --format json` and `ps --status`. Docker Compose can, and `podman compose` (from Podman 4.7 on) prefers it. Docker Compose 5.1.0 alone uses a Docker client that refuses an API older than 1.44 (later releases accept 1.40 again); Podman's compatible API reports 1.41 up to 5.7 and 1.44 from 5.8 on. So that one release does not work with older Podman.
+- Rootless, the host's own `ip_unprivileged_port_start` decides whether ports 80 and 443 can be published; preflight checks it.
+- Podman accepts the `json-file` log driver but writes its own format, and honours `max-size` without `max-file`: at 10 MB it truncates the log.
+- `restart: unless-stopped` brings the container back after a reboot only from Podman 5.8.2 on, with `podman-restart.service`; before, that service starts only `restart: always` containers (5.8.0 and 5.8.1 had a bug there). The policy stays `unless-stopped`, so that an endpoint stopped on purpose, as in the incident steps, stays stopped.
+
 ## Two sign-ins, kept apart
 
 1. **Client to proxy.** OAuth 2.1 with PKCE (S256). The client registers itself with the proxy (`/.idp/register`) and sends the person to the proxy's sign-in page. The proxy sends them on to GitHub and lets in only the usernames in `GITHUB_ALLOWED_USERS`. Requests without a valid token get a 401 whose `WWW-Authenticate` header points to `/.well-known/oauth-protected-resource`, which is how clients find the sign-in. Access tokens are valid for up to 24 hours. Each renewal also hands out a new refresh token valid for another 30 days, so a session that is used at least once every 30 days does not end by itself.
@@ -177,9 +189,10 @@ Not built as an image and not run in a container by anyone yet. The smoke test, 
 3. That credentials without roles can read what the tools list, and cannot change anything.
 4. That the automatic certificate works in this container setup.
 5. That the container runs with the hardening options of the Compose file.
-6. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
+6. That the image builds and the smoke test passes with Podman, rootful and rootless, and that the endpoint comes back after a reboot.
+7. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
-Why nothing ran in Docker: the work was done in a workspace without a Docker engine. The first build is the smoke test on a machine with Docker, or the CI run once the repository is on GitHub.
+Why nothing ran in Docker: the work was done in a workspace without a Docker engine. The first build is the smoke test on a machine with Docker or Podman, or the CI run once the repository is on GitHub.
 
 ## Later options
 
@@ -194,7 +207,7 @@ Why nothing ran in Docker: the work was done in a workspace without a Docker eng
 | --- | --- |
 | Hostname | To be chosen; written `HOST` here |
 | TLS | The proxy's own Let's Encrypt certificate; nginx in front where nginx already runs on the server |
-| Where it runs | Any VM that meets the requirements (an eos cloud VM is fine), or Railway ([railway.md](railway.md)) |
+| Where it runs | Any VM that meets the requirements (an eos cloud VM is fine), with Docker or Podman, or Railway ([railway.md](railway.md)) |
 | Sign-in to the proxy | GitHub, with one allowed username |
 | Scope in eos cloud | One Realm, read-only |
 | Tool set | All read-only tools; narrowed after the local check if wanted |

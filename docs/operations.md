@@ -4,7 +4,7 @@ The routine jobs for the hosted eoscloud MCP endpoint. `HOST` is the endpoint's 
 
 ## The setup in brief
 
-- One Compose service, `mcp`, defined in `compose.yaml` and built from the `Dockerfile` as the image `eoscloud-mcp-remote:local`. The Compose project is named `eoscloud-mcp-remote`.
+- One Compose service, `mcp`, defined in `compose.yaml` and built from the `Dockerfile` as the image `localhost/eoscloud-mcp-remote:local`. The Compose project is named `eoscloud-mcp-remote`.
 - The configuration is in `.env` in the checkout on the server (mode 600, never committed).
 - The state is in the named volume `eoscloud-mcp-remote_proxy-data`, mounted at `/data`. Check the name with `docker volume ls --filter name=proxy-data`. The volume holds:
   - `certs`: the Let's Encrypt certificate and its key;
@@ -16,11 +16,13 @@ On Railway instead of a server, read "Operating it" in [railway.md](railway.md) 
 
 Run every command below in the checkout on the server unless a step says otherwise. After a change to `.env`, use `docker compose up -d`, which recreates the container with the new values; `docker compose restart` keeps the old ones.
 
+With Podman, write `podman` for `docker` (README.md, "With Podman"). Before Podman 5.8.2 the endpoint does not come back by itself after a reboot of the server: run `podman compose up -d` after each one.
+
 ## 1. Update
 
 New versions are listed at https://github.com/eoscloud/eoscloud-mcp/releases and https://github.com/sigbit/mcp-auth-proxy/releases.
 
-The CI workflow builds the image and runs the smoke test every Monday as well. When that run fails while nothing in the repository changed, an upstream source has changed: read the failed step in the Actions tab. A failed `apt-get install` of `eoscloud-mcp` usually means that the pinned version left eos cloud's apt repository, and a failed `FROM` that the image tag is gone. GitHub turns scheduled workflows off after 60 days without activity in a public repository; turn it on again in the Actions tab.
+The CI workflow builds the image and runs the smoke test every Monday as well. When that run fails while nothing in the repository changed, an upstream source has changed: read the failed step in the Actions tab. A failed `apt-get install` of `eoscloud-mcp` usually means that the pinned version left eos cloud's apt repository, and a failed `FROM` that the pinned image digest is gone. GitHub turns scheduled workflows off after 60 days without activity in a public repository; turn it on again in the Actions tab.
 
 1. Read the release notes of `eoscloud-mcp` for new tools. `EOS_MCP_READ_ONLY=1` hides a new tool that is not read-only, but a new read-only tool is offered at once, and the smoke test prints the tool count, so compare it with the last count.
 2. On your own machine, change the default of `EOSCLOUD_MCP_VERSION` or `MCP_AUTH_PROXY_VERSION` in the `Dockerfile`. The `eoscloud-mcp` version must be a version of the apt package, as listed by:
@@ -34,6 +36,8 @@ The CI workflow builds the image and runs the smoke test every Monday as well. W
    ```
    docker buildx imagetools inspect ghcr.io/sigbit/mcp-auth-proxy:NEW_VERSION
    ```
+
+   Without Docker, `skopeo inspect --raw docker://ghcr.io/sigbit/mcp-auth-proxy:NEW_VERSION | sha256sum` prints the same digest, without `sha256:`.
 
    If the build stops with "eos cloud's apt key changed", eos cloud has a new signing key. Check the new fingerprint against eos cloud's documentation or announcement before you change `EOSCLOUD_APT_KEY_FINGERPRINT`.
 
@@ -103,7 +107,7 @@ To end every session at once, delete the token store and the signing keys and ke
 
 ```
 docker compose stop
-docker run --rm --entrypoint rm -v eoscloud-mcp-remote_proxy-data:/data eoscloud-mcp-remote:local \
+docker run --rm --entrypoint rm -v eoscloud-mcp-remote_proxy-data:/data localhost/eoscloud-mcp-remote:local \
   -rf /data/db /data/secret /data/private_key.pem
 docker compose up -d
 ```
@@ -117,7 +121,7 @@ The volume is small. This stops the endpoint for a moment, so that the token sto
 ```
 docker compose stop
 ( umask 077
-  docker run --rm --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data:ro eoscloud-mcp-remote:local \
+  docker run --rm --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data:ro localhost/eoscloud-mcp-remote:local \
     -czf - -C /data . > "$HOME/proxy-data-$(date +%F).tar.gz" )
 docker compose start
 ```
@@ -129,7 +133,7 @@ To restore an archive, on the same server or a new one with the checkout and `.e
 ```
 docker compose build
 docker compose down
-docker run --rm -i --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data eoscloud-mcp-remote:local \
+docker run --rm -i --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data localhost/eoscloud-mcp-remote:local \
   -xzf - -C /data < "$HOME/proxy-data-YYYY-MM-DD.tar.gz"
 docker compose up -d
 ```
@@ -151,7 +155,7 @@ docker compose logs --no-log-prefix --since 24h mcp \
   | grep '^{' | jq -c 'select(.subject) | {time, subject, method, path, status}'
 ```
 
-The lines of `eoscloud-mcp` itself start with `eoscloud-mcp:`. The logs rotate at 10 MB, with five files kept. Behind nginx, the proxy logs the address that nginx connects from; nginx's access log has the person's address.
+The lines of `eoscloud-mcp` itself start with `eoscloud-mcp:`. The logs rotate at 10 MB, with five files kept (with Podman: one file, truncated at 10 MB). Behind nginx, the proxy logs the address that nginx connects from; nginx's access log has the person's address.
 
 On the eos cloud side, the audit log labels actions taken with Client Credentials, so calls can be traced there too, in the console or with the tool `eos_auditlog_list`.
 

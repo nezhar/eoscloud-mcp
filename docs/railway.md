@@ -15,7 +15,7 @@ Written on 16 December 2026 from Railway's documentation of that day. Tried with
 | User | The container runs as uid 10001 | Railway mounts volumes as root, so the container starts as root (`RAILWAY_RUN_UID=0`). The entrypoint then only hands the volume to uid 10001 and runs everything else as that user, with no supplementary groups and with `no_new_privs` |
 | Secrets | `.env` on the server, mode 600 | Railway variables; the two secrets sealed |
 | Health check and restarts | Compose's restart policy `unless-stopped` | The service's settings: health check `/healthz`, restart policy **Always** |
-| Logs | `docker compose logs`, rotated at 5 × 10 MB | `railway logs`, kept as long as your Railway plan keeps them. Railway marks every line of the proxy as an error, because the proxy logs to stderr |
+| Logs | `docker compose logs`, rotated at 5 × 10 MB (with Podman, 10 MB) | `railway logs`, kept as long as your Railway plan keeps them. Railway marks every line of the proxy as an error, because the proxy logs to stderr |
 
 The entrypoint knows it runs on Railway from `RAILWAY_ENVIRONMENT_ID`, which Railway sets. On top of the checks in the README it then refuses to start when `NO_AUTO_TLS` is not `true`, when `TLS_CERT_FILE` or `TLS_KEY_FILE` is set, when `EXTERNAL_URL` is not an `https://` address, when `PORT` is not a port number, when `LISTEN` is set to anything but `:PORT` on every address, and when the volume is mounted elsewhere than `/data`. Without a volume it starts, with a warning. Anywhere, it refuses to start when it cannot write to `/data`, which on Railway means that `RAILWAY_RUN_UID=0` is missing.
 

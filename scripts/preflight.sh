@@ -6,6 +6,9 @@
 # config), so COMPOSE_FILE and LOCAL_PORT in .env count. It prints no secret:
 # for the keys and secrets it only says whether they are set. Run it as root
 # to include the SSH and nginx checks. Exits 0 only when every check passes.
+# With Podman instead of Docker it checks Podman (where Docker is not
+# installed, or with CONTAINER_ENGINE=podman); run it as the user that runs
+# the endpoint.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -44,35 +47,115 @@ listening() {
     [ -n "$(ss -Hltn "( sport = :$1 )" 2>/dev/null)" ]
 }
 
-for tool in docker jq; do
+# The container engine: docker, or podman where docker is not installed.
+engine=${CONTAINER_ENGINE:-}
+if [ -z "$engine" ]; then
+    if command -v docker >/dev/null 2>&1; then
+        engine=docker
+    elif command -v podman >/dev/null 2>&1; then
+        engine=podman
+    else
+        printf 'preflight.sh: Docker or Podman is required\n' >&2
+        exit 2
+    fi
+fi
+
+for tool in "$engine" jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'preflight.sh: %s is required\n' "$tool" >&2
         exit 2
     fi
 done
+# Podman can stand behind a docker command (the podman-docker package).
+kind=docker
+case "$("$engine" --version 2>/dev/null || true)" in
+    *[Pp]odman*) kind=podman ;;
+esac
+
+# True when catatonit is where Podman looks for it: init_path in
+# containers.conf, its helper directories, or PATH.
+catatonit_found() {
+    for f in /usr/local/libexec/podman/catatonit /usr/local/lib/podman/catatonit \
+        /usr/libexec/podman/catatonit /usr/lib/podman/catatonit; do
+        [ -x "$f" ] && return 0
+    done
+    command -v catatonit >/dev/null 2>&1 && return 0
+    for conf in /usr/share/containers/containers.conf /etc/containers/containers.conf \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/containers/containers.conf"; do
+        p=$(sed -n 's/^[[:space:]]*init_path[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$conf" 2>/dev/null | tail -n 1)
+        [ -n "$p" ] && [ -x "$p" ] && return 0
+    done
+    return 1
+}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# --- Docker -------------------------------------------------------------------
+# --- Container engine ---------------------------------------------------------
 
-section "Docker"
+if [ "$kind" = podman ] && [ "$engine" != podman ]; then
+    section "Container engine ($engine, which runs Podman)"
+else
+    section "Container engine ($engine)"
+fi
 
-compose_version=$(docker compose version --short 2>/dev/null || true)
+if "$engine" info >/dev/null 2>&1; then
+    pass "$engine answers"
+elif [ "$kind" = podman ]; then
+    fail "podman info failed for this user"
+else
+    fail "the Docker engine does not answer to this user (is it running, and is the user in the docker group?)"
+fi
+
+# Docker Compose, also with Podman: podman compose runs it as its provider
+# against Podman's API socket. podman-compose understands the Compose files
+# from version 1.4 on (1.6 with compose.write.yaml), but not these scripts.
+compose_version=
+case "$("$engine" compose version 2>/dev/null || true)" in
+    *"Docker Compose version"*) compose_version=$("$engine" compose version --short 2>/dev/null || true) ;;
+esac
 if [ -z "$compose_version" ]; then
-    fail "docker compose does not work; install Docker Engine with the Compose plugin"
+    if [ "$kind" = podman ]; then
+        fail "$engine compose does not run Docker Compose 2; install it (Ubuntu: docker-compose-v2; see \"With Podman\" in README.md), and remove an old docker-compose 1.x from PATH, which podman compose would run first"
+    else
+        fail "docker compose does not work; install Docker Engine with the Compose plugin"
+    fi
 elif version_at_least "$compose_version" 2.24.0; then
     pass "Docker Compose $compose_version (2.24 or newer)"
 else
     fail "Docker Compose $compose_version is older than 2.24, which the Compose files need for !override"
 fi
 
-if docker info >/dev/null 2>&1; then
-    pass "the Docker engine answers"
-else
-    fail "the Docker engine does not answer to this user (is it running, and is the user in the docker group?)"
+rootless=
+if [ "$kind" = podman ]; then
+    podman_version=$("$engine" version --format '{{.Client.Version}}' 2>/dev/null || true)
+    if [ -z "$podman_version" ]; then
+        fail "podman version does not answer"
+    elif ! version_at_least "$podman_version" 4.9.0; then
+        fail "Podman $podman_version is older than 4.9 (podman compose came with 4.7)"
+    else
+        pass "Podman $podman_version (4.9 or newer)"
+    fi
+    # Docker Compose 5.1.0, and only that release, refuses an API older than
+    # 1.44, which Podman's compatible API reports from 5.8 on.
+    if [ "$compose_version" = 5.1.0 ] && [ -n "$podman_version" ] && ! version_at_least "$podman_version" 5.8.0; then
+        fail "Docker Compose 5.1.0 does not work with Podman $podman_version, whose API is older than 1.44; install another version of Docker Compose"
+    elif [ -n "$compose_version" ] && ! "$engine" compose ls >/dev/null 2>&1; then
+        fail "Docker Compose cannot reach Podman's API socket; systemctl --user enable --now podman.socket (as root: systemctl enable --now podman.socket)"
+    fi
+    if [ "$("$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)" = true ]; then
+        rootless=1
+        info "rootless Podman: without loginctl enable-linger $(id -un), this user's services (podman.socket, podman-restart.service) stop with the last session and do not start at boot"
+    fi
+    # compose.yaml has init: true, for which Podman runs catatonit.
+    if catatonit_found; then
+        pass "catatonit is installed (Compose's init: true needs it)"
+    else
+        fail "catatonit is missing; Podman cannot start the container with init: true without it (install the catatonit package)"
+    fi
+    info "after a reboot, Podman 5.8.2 or newer starts the endpoint again if podman-restart.service is enabled; older versions need $engine compose up -d"
 fi
 
 # --- .env ---------------------------------------------------------------------
@@ -136,9 +219,9 @@ fi
 
 # The merged configuration, as Compose will start it. It holds the secrets, so
 # it stays in $tmp and only jq reads it.
-if ! docker compose config --format json >"$tmp/config.json" 2>/dev/null; then
+if ! "$engine" compose config --format json >"$tmp/config.json" 2>/dev/null; then
     # Compose's message can quote a line of .env, so it is not shown here.
-    fail "docker compose config failed; run docker compose config --quiet to see why"
+    fail "$engine compose config failed; run $engine compose config --quiet to see why"
     printf '\npreflight.sh: stopped, because the remaining checks need the configuration\n'
     exit 1
 fi
@@ -263,7 +346,7 @@ check_behind_nginx() {
         fail "$service: its port is bound to '${bound:-every address}', not to 127.0.0.1"
     fi
 
-    if [ -n "$(docker compose ps --quiet --status running "$service" 2>/dev/null || true)" ]; then
+    if [ -n "$("$engine" compose ps --quiet --status running "$service" 2>/dev/null || true)" ]; then
         info "$service is running already, so its port counts as taken by it"
     elif command -v ss >/dev/null 2>&1; then
         if listening "$local_port"; then
@@ -316,7 +399,15 @@ else
         1 | true) pass "TLS_ACCEPT_TOS is set, so the proxy may order its certificate" ;;
         *) fail "TLS_ACCEPT_TOS is not set; the proxy does not start without it (or set COMPOSE_FILE for nginx)" ;;
     esac
-    if [ -n "$(docker compose ps --quiet --status running mcp 2>/dev/null || true)" ]; then
+    if [ -n "$rootless" ]; then
+        start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo 1024)
+        if [ "$start" -le 80 ]; then
+            pass "rootless Podman may publish ports 80 and 443 (net.ipv4.ip_unprivileged_port_start is $start)"
+        else
+            fail "rootless Podman cannot publish ports 80 and 443 while net.ipv4.ip_unprivileged_port_start is $start; lower it to 80 (see \"With Podman\" in README.md), run Podman as root, or put nginx in front"
+        fi
+    fi
+    if [ -n "$("$engine" compose ps --quiet --status running mcp 2>/dev/null || true)" ]; then
         info "the endpoint is running already, so ports 80 and 443 count as taken by it"
     elif command -v ss >/dev/null 2>&1; then
         for p in 80 443; do
@@ -463,7 +554,7 @@ fi
 # --- Result -------------------------------------------------------------------
 
 printf '\n'
-info "after docker compose up, run sh scripts/check-endpoint.sh $external_url from another machine"
+info "after $engine compose up, run sh scripts/check-endpoint.sh $external_url from another machine"
 if [ "$failures" -eq 0 ]; then
     printf 'preflight.sh: all checks passed\n'
 else

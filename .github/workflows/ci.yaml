@@ -56,8 +56,63 @@ jobs:
           docker compose version
           jq --version
       - name: Build the image
-        run: docker build --pull -t eoscloud-mcp-remote:smoke .
+        run: docker build --pull -t localhost/eoscloud-mcp-remote:smoke .
       - name: Run the smoke test
         run: |
           cp .env.example .env
           sh scripts/smoke.sh
+
+  podman:
+    name: Image and smoke test with Podman
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the Podman version
+        run: podman version
+      # buildah, Podman's builder, is not BuildKit (docs/design.md, "With
+      # Podman"), so the image is built with it too.
+      - name: Build the image with Podman
+        run: podman build --pull -t localhost/eoscloud-mcp-remote:podman .
+      # As compose.yaml runs it: uid 10001 without capabilities listens on
+      # port 80, which Podman allows only with the sysctl, and writes to a new
+      # named volume, which Podman has to hand to uid 10001.
+      - name: Start it as compose.yaml would and check /healthz
+        run: |
+          podman run -d --name mcp --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+            -v eoscloud-mcp-ci-data:/data -p 127.0.0.1:8080:80 \
+            -e EXTERNAL_URL=http://localhost:8080 -e PASSWORD=local-test \
+            -e EOS_CLIENT_ID=ci-placeholder -e EOS_CLIENT_SECRET=ci-placeholder \
+            -e EOS_MCP_READ_ONLY=1 \
+            -e EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout \
+            localhost/eoscloud-mcp-remote:podman
+          ok=
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          [ -n "$ok" ] || podman logs mcp
+          podman rm -f mcp
+          podman volume rm eoscloud-mcp-ci-data
+          [ -n "$ok" ]
+      # podman compose runs the runner's Docker Compose against Podman's API,
+      # which runs here as a process of the job.
+      - name: Start Podman's API
+        run: |
+          podman system service --time=0 &
+          for _ in $(seq 1 30); do
+            [ "$(podman info --format '{{.Host.RemoteSocket.Exists}}')" = true ] && break
+            sleep 1
+          done
+          podman compose version
+      - name: Run the smoke test with Podman
+        run: |
+          cp .env.example .env
+          CONTAINER_ENGINE=podman sh scripts/smoke.sh
