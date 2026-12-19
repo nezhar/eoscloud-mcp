@@ -107,10 +107,26 @@ else
     fail "GET /healthz returned $code: $(excerpt "$tmp/healthz")"
 fi
 
+# Writes the certificate that $host presents to $tmp/cert.pem. Gives up after
+# 20 seconds, because openssl s_client has no time limit of its own over TCP.
+fetch_certificate() {
+    openssl s_client -connect "$host:${port:-443}" -servername "$host" </dev/null >"$tmp/s_client.out" 2>/dev/null &
+    probe=$!
+    waited=0
+    while kill -0 "$probe" 2>/dev/null; do
+        if [ "$waited" -ge 20 ]; then
+            kill "$probe" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    wait "$probe" 2>/dev/null || true
+    openssl x509 -in "$tmp/s_client.out" -out "$tmp/cert.pem" 2>/dev/null
+}
+
 if [ -n "$tls" ]; then
-    if command -v openssl >/dev/null 2>&1 \
-        && openssl s_client -connect "$host:${port:-443}" -servername "$host" </dev/null 2>/dev/null \
-            | openssl x509 -out "$tmp/cert.pem" 2>/dev/null; then
+    if command -v openssl >/dev/null 2>&1 && fetch_certificate; then
         until=$(openssl x509 -in "$tmp/cert.pem" -noout -enddate | sed 's/^notAfter=//')
         if openssl x509 -in "$tmp/cert.pem" -noout -checkend $((14 * 86400)) >/dev/null; then
             pass "the certificate is valid for at least 14 more days (until $until)"
@@ -118,7 +134,7 @@ if [ -n "$tls" ]; then
             fail "the certificate expires within 14 days (on $until); see \"Certificates\" in docs/operations.md"
         fi
     else
-        info "the certificate's expiry date was not checked (no openssl, or no direct connection to $host:${port:-443})"
+        info "the certificate's expiry date was not checked (no openssl, or no direct TLS connection to $host:${port:-443} within 20 seconds)"
     fi
 
     if [ -z "$port" ]; then
