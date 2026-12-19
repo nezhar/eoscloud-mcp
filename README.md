@@ -25,6 +25,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
+| `compose.write.yaml`, `.env.write.example`, `docs/write-endpoint.md` | Optional second endpoint with tools that change resources, off unless turned on |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
 | `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
@@ -110,7 +111,7 @@ sh scripts/smoke.sh
 
 Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8080 on localhost. Run it on your own machine or in CI. It reads no secret: its containers get only the `EOS_MCP_*` lines of `.env` (or of `.env.example` if there is no `.env`) and placeholder credentials. They run in a Compose project of their own, `eoscloud-mcp-remote-smoke`, from an image tag of their own, `eoscloud-mcp-remote:smoke`, so a run never changes the image that the endpoint's next `docker compose up` starts. It checks everything that works without signing in:
 
-1. Over stdio, `eoscloud-mcp` in the image offers only tools marked read-only, among them `eos_whoami` and `eos_compute_vm_list`, and no login tools. It prints the number of tools with and without the restrictions (74 and 171 with `eoscloud-mcp` 0.21.1).
+1. Over stdio, `eoscloud-mcp` in the image offers only tools marked read-only, among them `eos_whoami` and `eos_compute_vm_list`, and no login tools. With the settings of `.env.write.example`, it offers only compute and bucket tools, `eos_whoami` and `eos_search`, and none of the tools the write endpoint removes. It prints the number of tools with the read-only settings, with the write endpoint's settings, and without restrictions (74, 96 and 171 with `eoscloud-mcp` 0.21.1).
 2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, passes `scripts/check-endpoint.sh`, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
 3. A complete configuration starts, and the container refuses to start, with the entrypoint's message, for each of the faults listed under "Image" that can be set from outside: no sign-in, a GitHub client ID without its secret, no allow-list, no read-only mode, no eos cloud credentials, login tools offered, a tool pattern with `[...]`, and a short password on a public address, also when it is spelled `HTTPS://`.
 4. `compose.nginx.yaml` publishes one port, on 127.0.0.1 only. With it and an `https://` address, the endpoint serves plain HTTP without ordering a certificate, and its `WWW-Authenticate` header and both `/.well-known/` documents still use the `https://` address.
@@ -176,6 +177,10 @@ Then `sh scripts/check-endpoint.sh https://HOST` passes from another machine, an
 
 Updates, credential rotation, access changes, backups, logs and troubleshooting are in the runbook, [docs/operations.md](docs/operations.md).
 
+## Write endpoint
+
+The endpoint above is read-only. An optional second endpoint with tools that change resources, on its own hostname with its own sign-in and eos cloud identity, is described in [docs/write-endpoint.md](docs/write-endpoint.md). It is off unless `COMPOSE_FILE` names `compose.write.yaml`.
+
 ## Status
 
-Not deployed yet. Read-only by design.
+Not deployed yet. Read-only by design; the write endpoint is optional and off.
