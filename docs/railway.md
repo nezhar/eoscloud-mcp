@@ -103,7 +103,7 @@ The GitHub OAuth app is created in step 4, once the address is known.
 
    Then add `https://DOMAIN/mcp` in Claude and Claude Code as described in the README under "Steps", and run the acceptance checks there, including the sign-in with a GitHub account that is not on the allow-list.
 
-Once the repository is on GitHub, the service can deploy from it instead of from the checkout: `railway service source connect --repo <owner>/eoscloud-mcp-remote --branch main --service mcp`. Every push to `main` then deploys. Turn on **Wait for CI** in the service's settings, so that Railway deploys a push only after the CI workflow has passed.
+The service can also deploy from GitHub instead of from the checkout: `railway service source connect --repo nezhar/eoscloud-mcp --branch main --service mcp`. Every push to `main` then deploys. Turn on **Wait for CI** in the service's settings, so that Railway deploys a push only after the CI workflow has passed.
 
 Railway's Infrastructure as Code (`.railway/railway.ts`) could hold the settings of step 2, the volume and the variables that are not secret. It needs Node.js and Railway's `railway` npm package in the repository, so this setup does without it for now. Its older form, `railway.json`, no longer applies to new services.
 

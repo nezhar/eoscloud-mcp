@@ -1,6 +1,6 @@
 # Design: hosted eoscloud MCP endpoint
 
-Status: draft of 12 December 2026, updated on 16 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Nothing has been built or run in Docker or Podman yet. The section "Checked and not yet checked" says what rests on what.
+Status: draft of 12 December 2026, updated on 19 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Since 19 December, CI on GitHub builds the image and runs the smoke test with Docker and with Podman; nothing has run on a server or with a real sign-in yet. The section "Checked and not yet checked" says what rests on what.
 
 ## Goal
 
@@ -182,17 +182,15 @@ A second round of two reviews on the same day (code and scripts, documentation) 
 
 On 16 December 2026, Railway support was added and tried the same way, with the real binaries and a stand-in for Docker that runs them as uid 10001, or as root on a volume that belongs to root and already holds files: started as root, both programs ran as uid and gid 10001 without supplementary groups and with `no_new_privs`, the files on the volume went to uid 10001 while the target of a link on it kept its owner, the health check answered on `PORT`, and each Railway setting that would not work stopped the start with its own message. Two reviews on the same day (code and scripts, documentation) found that `railway.json` is deprecated, that the step as root could change owners outside the volume, and that some Railway settings got through; `railway.json` was dropped for dashboard settings, the step as root only touches a mounted volume at Railway's path, and the start-up checks were tried with 82 configurations, the risky ones with stand-ins for `find`, `chown` and `chmod`. With the drop to uid 10001, its group, its `exec`, `no_new_privs`, the `LISTEN` default or the walk over the volume's files taken out of the entrypoint, the smoke test failed.
 
-Not built as an image and not run in a container by anyone yet. The smoke test, the local check and the deployment settle these:
+Built and run in CI since 19 December 2026, when the repository moved to GitHub (https://github.com/nezhar/eoscloud-mcp). GitHub Actions on Ubuntu 24.04 builds the image with Docker and with Podman 4.9.3, run rootless by the runner's own user, and `scripts/smoke.sh` passes with both through Docker Compose 2.38.2, 39 checks each: the tool lists (74 read-only, 96 in the write profile, 171 unrestricted, 72 after the settings in `.env`), the sign-in gate, the entrypoint's refusals of unsafe settings, the Compose files with their hardening options (read-only root filesystem, no capabilities, `no-new-privileges`) and, with Podman, the sysctl for ports 80 and 443, the setup behind nginx, and the start as root on a volume as on Railway. A container started with `podman run` answers `/healthz` as well. Before that, the work was done in a workspace without a Docker engine.
 
-1. That the image builds (`docker build`, and in CI).
-2. That a real sign-in from Claude and from Claude Code works against this pair.
-3. That credentials without roles can read what the tools list, and cannot change anything.
-4. That the automatic certificate works in this container setup.
-5. That the container runs with the hardening options of the Compose file.
-6. That the image builds and the smoke test passes with Podman, rootful and rootless, and that the endpoint comes back after a reboot.
-7. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
+Still open; the local check and the deployment settle these:
 
-Why nothing ran in Docker: the work was done in a workspace without a Docker engine. The first build is the smoke test on a machine with Docker or Podman, or the CI run once the repository is on GitHub.
+1. That a real sign-in from Claude and from Claude Code works against this pair.
+2. That credentials without roles can read what the tools list, and cannot change anything.
+3. That the automatic certificate works in this container setup.
+4. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
+5. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
 ## Later options
 
