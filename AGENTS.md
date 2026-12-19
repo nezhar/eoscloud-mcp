@@ -17,7 +17,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 ## Rules
 
 - Never commit secrets. Real values live only in `.env`, which is git-ignored. `.env.example` holds keys and comments, never real values.
-- Pin versions (image tags, package versions) and record them in `README.md`.
+- Pin versions (image tags, package versions) and record them in `README.md`. The one exception is Debian: the base image `debian:trixie-slim` and the Debian packages installed from its archive (`ca-certificates`, and `curl` and `gpg` in the stage that fetches the apt key) stay unpinned, because Debian removes superseded package versions from its archive and a rebuild should pick up their security updates.
 - Shell scripts are POSIX `sh`, start with `set -eu` and pass `shellcheck`.
 - The Compose files are named `compose.yaml` and `compose.local.yaml`.
 - Write in English.
