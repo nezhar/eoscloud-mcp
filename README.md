@@ -100,7 +100,23 @@ It stops the stack again when it ends, also after a failed check, and keeps the 
 
 ## Deploy
 
-Added by a later change.
+On a Linux VM with a public IPv4 address, Docker Engine with the Compose plugin, inbound TCP 80 and 443 open from anywhere, and a DNS record for `HOST` that points to it:
+
+```
+git clone <this repository> && cd eoscloud-mcp-remote
+cp .env.example .env && chmod 600 .env
+# fill .env: EXTERNAL_URL=https://HOST, TLS_ACCEPT_TOS=1, the GitHub keys with
+# GITHUB_ALLOWED_USERS, EOS_CLIENT_ID and EOS_CLIENT_SECRET; leave PASSWORD unset
+docker compose up --build -d
+docker compose logs -f mcp
+```
+
+The proxy orders its certificate from Let's Encrypt on the first HTTPS request and keeps it in the volume. Then `curl -s https://HOST/healthz` prints `{"status":"ok"}`, and the endpoint for clients is `https://HOST/mcp`:
+
+- Claude: Customize > Connectors > Add custom connector, URL `https://HOST/mcp`, sign-in with OAuth, client registration automatic.
+- Claude Code: `claude mcp add --transport http eoscloud https://HOST/mcp`, then `/mcp` to sign in.
+
+Updates, credential rotation, access changes, backups, logs and troubleshooting are in the runbook, [docs/operations.md](docs/operations.md).
 
 ## Status
 
