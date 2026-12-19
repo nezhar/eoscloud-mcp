@@ -7,6 +7,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | Path | Purpose |
 | --- | --- |
 | `docs/design.md` | The design |
+| `docs/per-user-login.md` | Research and design for each person's own eos cloud login, not built |
 | `README.md`, `AGENTS.md`, `.gitignore`, `.env.example` | Explanation, rules, configuration template |
 | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
