@@ -34,7 +34,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 ## Commands
 
 ```
-docker build -t eoscloud-mcp-remote:local .
+docker build -t localhost/eoscloud-mcp-remote:local .
 docker compose -f compose.yaml -f compose.local.yaml up --build -d
 sh scripts/smoke.sh
 shellcheck docker-entrypoint.sh scripts/*.sh

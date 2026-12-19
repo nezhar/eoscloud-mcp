@@ -1,6 +1,7 @@
 # The endpoint on the server: docker compose up --build -d
 # For a run on localhost without TLS, add compose.local.yaml:
 #   docker compose -f compose.yaml -f compose.local.yaml up --build -d
+# With Podman, podman compose runs the same files (README.md, "With Podman").
 
 # A fixed project name keeps the volume's name, eoscloud-mcp-remote_proxy-data,
 # the same whatever the checkout's directory is called.
@@ -9,7 +10,9 @@ name: eoscloud-mcp-remote
 services:
   mcp:
     build: .
-    image: eoscloud-mcp-remote:local
+    # The full name, so that Docker, Podman and Docker Compose on Podman's API
+    # all find the image under the same name.
+    image: localhost/eoscloud-mcp-remote:local
     env_file: .env
     ports:
       # With an https:// EXTERNAL_URL the proxy gets its certificate from
@@ -30,6 +33,12 @@ services:
       - /tmp
     cap_drop:
       - ALL
+    # The proxy runs as uid 10001 without capabilities and listens on 80 and
+    # 443 inside the container. Docker allows that in every container's own
+    # network namespace; Podman needs it said. This changes nothing outside
+    # the container.
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=0
     security_opt:
       - "no-new-privileges:true"
     logging:

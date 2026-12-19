@@ -10,8 +10,10 @@
 #   5. As on Railway: started as root with a data directory that belongs to
 #      root, it runs as uid 10001 and answers Railway's health check on PORT;
 #      each Railway setting that would not work stops it from starting.
-# Needs a Docker engine with Compose 2.24 or newer, curl and jq. Uses port 8080
-# on localhost. Exits 0 only when every check passes.
+# Needs Docker or Podman, Docker Compose 2.24 or newer (with Podman, as the
+# provider of podman compose), curl and jq. Uses Docker where both engines are
+# installed; CONTAINER_ENGINE=podman picks Podman. Uses port 8080 on localhost.
+# Exits 0 only when every check passes.
 #
 # It reads no secret: its containers get the EOS_MCP_* lines of .env (or of
 # .env.example) and placeholder credentials. They run in a Compose project of
@@ -21,9 +23,22 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+# The container engine: docker, or podman where docker is not installed.
+engine=${CONTAINER_ENGINE:-}
+if [ -z "$engine" ]; then
+    if command -v docker >/dev/null 2>&1; then
+        engine=docker
+    elif command -v podman >/dev/null 2>&1; then
+        engine=podman
+    else
+        printf 'smoke.sh: Docker or Podman is required\n' >&2
+        exit 2
+    fi
+fi
+
 # A tag of its own, so that a run on the server never changes the image that the
 # next docker compose up there starts.
-IMAGE=eoscloud-mcp-remote:smoke
+IMAGE=localhost/eoscloud-mcp-remote:smoke
 PROJECT=eoscloud-mcp-remote-smoke
 BASE_URL=http://localhost:8080
 LOGIN_TOOLS=eos_login_start,eos_login_complete,eos_logout
@@ -50,7 +65,7 @@ section() {
 }
 
 compose() {
-    docker compose -p "$PROJECT" -f compose.yaml -f compose.local.yaml -f "$tmp/compose.smoke.yaml" "$@"
+    "$engine" compose -p "$PROJECT" -f compose.yaml -f compose.local.yaml -f "$tmp/compose.smoke.yaml" "$@"
 }
 
 # Waits up to 90 seconds for GET /healthz to return 200. Leaves the last status
@@ -68,23 +83,31 @@ wait_for_healthz() {
     done
 }
 
+# Part 5 hands the files of its volume to uid 10001, which can be a user this
+# script is not (Docker as root, rootless Podman's subordinate IDs). A container
+# deletes them and opens the empty directory, so that this script can delete it.
+empty_railway_data() {
+    if [ -d "$tmp/railway-data" ]; then
+        # shellcheck disable=SC2086
+        "$engine" run --rm --user 0 --entrypoint find $RAILWAY_DATA "$IMAGE" /data -mindepth 1 -delete >/dev/null 2>&1 || true
+        # shellcheck disable=SC2086
+        "$engine" run --rm --user 0 --entrypoint chmod $RAILWAY_DATA "$IMAGE" 0777 /data >/dev/null 2>&1 || true
+        rmdir "$tmp/railway-data" 2>/dev/null || true
+    fi
+}
+
 cleanup() {
     if [ -n "$container" ]; then
-        docker rm -fv "$container" >/dev/null 2>&1 || true
+        "$engine" rm -fv "$container" >/dev/null 2>&1 || true
     fi
-    # Part 5 hands these files to uid 10001; give them back before deleting.
-    if [ -d "$tmp/railway-data" ]; then
-        docker run --rm --user 0 --entrypoint chown \
-            --mount "type=bind,source=$tmp/railway-data,target=/data" "$IMAGE" \
-            -hR "$(id -u):$(id -g)" /data >/dev/null 2>&1 || true
-    fi
+    empty_railway_data
     if [ -n "$stack_up" ]; then
-        docker compose -p "$PROJECT" down >/dev/null 2>&1 || true
+        "$engine" compose -p "$PROJECT" down >/dev/null 2>&1 || true
     fi
     rm -rf "$tmp"
 }
 
-for tool in docker curl jq; do
+for tool in "$engine" curl jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'smoke.sh: %s is required\n' "$tool" >&2
         exit 2
@@ -97,10 +120,15 @@ curl() {
     command curl --max-time 10 "$@"
 }
 
-if ! docker compose version >/dev/null 2>&1; then
-    printf 'smoke.sh: the Docker Compose plugin is required\n' >&2
-    exit 2
-fi
+# podman-compose cannot run this script (it reads config --format json).
+case "$("$engine" compose version 2>/dev/null || true)" in
+    *"Docker Compose version"*) ;;
+    *)
+        printf 'smoke.sh: needs Docker Compose 2.24 or newer as "%s compose"; with Podman, see "With Podman" in README.md\n' "$engine" >&2
+        exit 2
+        ;;
+esac
+RAILWAY_DATA=
 
 tmp=$(mktemp -d)
 trap cleanup EXIT
@@ -134,7 +162,7 @@ pass "built $IMAGE"
 # arrive before the server exits. Arguments go to docker run.
 tools_list() {
     { printf '%s\n' "$INITIALIZE" "$INITIALIZED" "$TOOLS_LIST"; sleep 3; } \
-        | docker run --rm -i --entrypoint eoscloud-mcp "$@" "$IMAGE" 2>>"$tmp/stdio.err" \
+        | "$engine" run --rm -i --entrypoint eoscloud-mcp "$@" "$IMAGE" 2>>"$tmp/stdio.err" \
         | jq -c 'select(.id == 2)'
 }
 
@@ -207,7 +235,7 @@ section "Part 2: sign-in gate"
 
 stack_up=1
 if ! compose up --build --detach; then
-    fail "docker compose up failed"
+    fail "compose up failed"
 fi
 
 if ! wait_for_healthz; then
@@ -260,13 +288,13 @@ else
     fi
 fi
 
-compose down >/dev/null 2>&1 || fail "docker compose down failed"
+compose down >/dev/null 2>&1 || fail "compose down failed"
 stack_up=
 
 # --- Part 3: the start-up checks -----------------------------------------------
 
-# Starts the image detached with the given docker run arguments. With
-# "refuse", passes when the container exits within 20 seconds with the
+# Starts the image detached with the given run arguments, and lets uid 10001
+# listen on port 80 as compose.yaml does. With "refuse", passes when the container exits within 20 seconds with the
 # entrypoint's refusal, which has to contain expect_text when that is set; with
 # "start", passes when it is still running after 10 seconds.
 expect_text=
@@ -275,28 +303,34 @@ start_case() {
     description=$2
     shift 2
     container=eoscloud-mcp-smoke-$$
-    docker rm -fv "$container" >/dev/null 2>&1 || true
-    docker run -d --name "$container" "$@" "$IMAGE" >/dev/null
+    "$engine" rm -fv "$container" >/dev/null 2>&1 || true
+    if ! "$engine" run -d --name "$container" --sysctl net.ipv4.ip_unprivileged_port_start=0 "$@" "$IMAGE" >/dev/null 2>"$tmp/run.err"; then
+        fail "$description: $engine could not start the container: $(tail -n 1 "$tmp/run.err")"
+        "$engine" rm -fv "$container" >/dev/null 2>&1 || true
+        container=
+        return 0
+    fi
 
     limit=20
     [ "$expect" = start ] && limit=10
     i=0
     status=
     while [ "$i" -lt "$limit" ]; do
-        status=$(docker inspect -f '{{.State.Status}}' "$container")
-        case "$status" in exited | dead) break ;; esac
+        status=$("$engine" inspect -f '{{.State.Status}}' "$container")
+        # Podman says stopped until its clean-up after the exit has run.
+        case "$status" in exited | dead | stopped) break ;; esac
         sleep 1
         i=$((i + 1))
     done
-    status=$(docker inspect -f '{{.State.Status}}' "$container")
-    exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
-    docker logs "$container" >"$tmp/case.log" 2>&1 || true
+    status=$("$engine" inspect -f '{{.State.Status}}' "$container")
+    exit_code=$("$engine" inspect -f '{{.State.ExitCode}}' "$container")
+    "$engine" logs "$container" >"$tmp/case.log" 2>&1 || true
     refusal=$(grep -m 1 'docker-entrypoint: refusing to start' "$tmp/case.log" || true)
-    docker rm -fv "$container" >/dev/null 2>&1 || true
+    "$engine" rm -fv "$container" >/dev/null 2>&1 || true
     container=
 
     case "$expect:$status" in
-        refuse:exited | refuse:dead)
+        refuse:exited | refuse:dead | refuse:stopped)
             if [ -n "$refusal" ] && [ "$exit_code" -ne 0 ] \
                 && case "$refusal" in *"$expect_text"*) true ;; *) false ;; esac; then
                 pass "$description: $refusal"
@@ -361,7 +395,7 @@ printf '%s\n' 'services:' '  mcp:' "    image: $IMAGE" '    env_file: !override'
     >"$tmp/compose.test.yaml"
 
 compose_nginx() {
-    LOCAL_PORT=8080 docker compose -p "$PROJECT" -f compose.yaml -f compose.nginx.yaml -f "$tmp/compose.test.yaml" "$@"
+    LOCAL_PORT=8080 "$engine" compose -p "$PROJECT" -f compose.yaml -f compose.nginx.yaml -f "$tmp/compose.test.yaml" "$@"
 }
 
 if compose_nginx config --format json >"$tmp/nginx-config.json" 2>"$tmp/nginx-config.err" \
@@ -371,10 +405,17 @@ if compose_nginx config --format json >"$tmp/nginx-config.json" 2>"$tmp/nginx-co
 else
     fail "compose.nginx.yaml does not publish exactly 127.0.0.1:8080:80: $(jq -c '[.services.mcp.ports[]? | {host_ip, published, target}]' "$tmp/nginx-config.json" 2>/dev/null || cat "$tmp/nginx-config.err")"
 fi
+# Docker lets uid 10001 listen on port 80 anyway, so only the configuration
+# shows whether Podman would.
+if jq -e '.services.mcp.sysctls["net.ipv4.ip_unprivileged_port_start"] == "0"' "$tmp/nginx-config.json" >/dev/null 2>&1; then
+    pass "compose.yaml lets uid 10001 listen on ports 80 and 443 under Podman too"
+else
+    fail "compose.yaml does not set net.ipv4.ip_unprivileged_port_start=0, so the proxy cannot listen on port 80 under Podman"
+fi
 
 stack_up=1
 if ! compose_nginx up --detach; then
-    fail "docker compose up with compose.nginx.yaml failed"
+    fail "compose up with compose.nginx.yaml failed"
 fi
 
 if ! wait_for_healthz; then
@@ -401,7 +442,7 @@ else
     fi
 fi
 
-compose_nginx down >/dev/null 2>&1 || fail "docker compose down failed"
+compose_nginx down >/dev/null 2>&1 || fail "compose down failed"
 stack_up=
 
 # --- Part 5: as on Railway ----------------------------------------------------
@@ -409,8 +450,9 @@ stack_up=
 # Railway starts the container as root when RAILWAY_RUN_UID=0, mounts its volume
 # as root, health-checks PORT and sets RAILWAY_* variables (docs/railway.md).
 # The start case mounts a directory that already holds files of another user
-# and a link to a file outside, as after a restore; the refusal cases mount an
-# empty tmpfs that belongs to root.
+# and a link to a file outside, as after a restore (:Z relabels it for SELinux,
+# where there is one); the refusal cases mount an empty tmpfs that belongs to
+# root.
 section "Part 5: as on Railway"
 
 RAILWAY="-e RAILWAY_ENVIRONMENT_ID=smoke -e RAILWAY_VOLUME_MOUNT_PATH=/data -e PORT=8080"
@@ -419,17 +461,17 @@ mkdir -p "$tmp/railway-data/certs"
 : >"$tmp/railway-data/db"
 ln -s /etc/passwd "$tmp/railway-data/link"
 chmod 0755 "$tmp/railway-data"
-RAILWAY_DATA="--mount type=bind,source=$tmp/railway-data,target=/data"
+RAILWAY_DATA="-v $tmp/railway-data:/data:Z"
 
 container=eoscloud-mcp-smoke-$$
-docker rm -fv "$container" >/dev/null 2>&1 || true
+"$engine" rm -fv "$container" >/dev/null 2>&1 || true
 # shellcheck disable=SC2086
-docker run -d --name "$container" --user 0 $RAILWAY_DATA -p 127.0.0.1:8080:8080 \
-    $GOOD $RAILWAY "$IMAGE" >/dev/null
-
-if ! wait_for_healthz; then
+if ! "$engine" run -d --name "$container" --user 0 $RAILWAY_DATA -p 127.0.0.1:8080:8080 \
+    $GOOD $RAILWAY "$IMAGE" >/dev/null 2>"$tmp/run.err"; then
+    fail "started as root: $engine could not start the container: $(tail -n 1 "$tmp/run.err")"
+elif ! wait_for_healthz; then
     fail "started as root, GET /healthz on PORT did not return 200 within 90 seconds (last status: $code); container log:"
-    docker logs --tail 20 "$container" 2>&1 | sed 's/^/      /'
+    "$engine" logs --tail 20 "$container" 2>&1 | sed 's/^/      /'
 else
     pass "started as root, GET /healthz on PORT returned 200 after about $i seconds"
 
@@ -445,7 +487,7 @@ else
     # file system), supplementary groups, no_new_privs, and whether its parent
     # is still the entrypoint, separated by |.
     # shellcheck disable=SC2016
-    docker exec --user 10001 "$container" sh -c '
+    "$engine" exec --user 10001 "$container" sh -c '
         field() { sed -n "s/^$1:[[:space:]]*//p" "$status" | tr -s "[:space:]" " " | sed "s/ $//"; }
         for status in /proc/[0-9]*/status; do
             name=$(field Name 2>/dev/null) || continue
@@ -467,7 +509,7 @@ else
     fi
 
     # shellcheck disable=SC2016
-    owners=$(docker exec "$container" sh -c 'stat -c "%u %a" "$DATA_PATH"; find "$DATA_PATH" ! -user 10001; stat -c "%u" /etc/passwd' 2>&1 || true)
+    owners=$("$engine" exec "$container" sh -c 'stat -c "%u %a" "$DATA_PATH"; find "$DATA_PATH" ! -user 10001; stat -c "%u" /etc/passwd' 2>&1 || true)
     if [ "$owners" = "10001 700
 0" ]; then
         pass "the volume and every file on it belong to uid 10001, and the file a link on it points to does not"
@@ -475,11 +517,9 @@ else
         fail "after the start, owner and mode of the volume, the files on it not owned by uid 10001, and the owner of /etc/passwd are: $(printf '%s' "$owners" | tr '\n' ';')"
     fi
 fi
-docker rm -fv "$container" >/dev/null 2>&1 || true
+"$engine" rm -fv "$container" >/dev/null 2>&1 || true
 container=
-# Give the files back, so that the cleanup can delete them.
-# shellcheck disable=SC2086
-docker run --rm --user 0 --entrypoint chown $RAILWAY_DATA "$IMAGE" -hR "$(id -u):$(id -g)" /data >/dev/null 2>&1 || true
+empty_railway_data
 
 # Each refusal case adds exactly one fault to the setup above.
 # shellcheck disable=SC2086
