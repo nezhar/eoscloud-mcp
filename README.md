@@ -111,7 +111,7 @@ docker compose -f compose.yaml -f compose.local.yaml down
 
 A first run on another machine, before any server, needs only the eos cloud Client Credentials. Use a host on which nobody else has a shell: the password `local-test` lets anyone who can reach its port 8080 in. With Podman, set it up first as under "With Podman"; for this run it can be rootless.
 
-Copy the repository without `.env`: `git clone`, or, while the repository has no remote, `git bundle create eoscloud-mcp-remote.bundle --all` in your checkout, and on the test host `git clone -b main eoscloud-mcp-remote.bundle eoscloud-mcp-remote`, with the branch to test in place of `main` (without `-b`, Git checks out whatever branch your own checkout had checked out). Then, in that checkout:
+Copy the repository without `.env`: `git clone https://github.com/nezhar/eoscloud-mcp.git && cd eoscloud-mcp`. Then, in that checkout:
 
 1. `sh scripts/smoke.sh` builds the image and checks it without any secret. It must end with exit status 0.
 2. `cp .env.example .env && chmod 600 .env`, then fill in `EOS_CLIENT_ID` and `EOS_CLIENT_SECRET`. Test credentials of their own (no roles, expiring in a few days) keep the server's pair off the test host.
@@ -141,7 +141,7 @@ GitHub Actions runs it too, with `shellcheck` and a check that the `Dockerfile` 
 
 ## With Podman
 
-The image, the Compose files and the scripts are written to work with Podman as well as with Docker; nobody has run them with either yet (see "Checked and not yet checked" in [docs/design.md](docs/design.md)). Write `podman` wherever this README and the runbook write `docker`, and `podman compose` for `docker compose`. It needs Podman 4.9 or newer (`podman version`; Debian 12 has 4.3, which has no `podman compose`) and:
+The image, the Compose files and the scripts work with Podman as well as with Docker: CI builds the image and runs the smoke test with both, Podman rootless (see "Checked and not yet checked" in [docs/design.md](docs/design.md) for what is still open). Write `podman` wherever this README and the runbook write `docker`, and `podman compose` for `docker compose`. It needs Podman 4.9 or newer (`podman version`; Debian 12 has 4.3, which has no `podman compose`) and:
 
 - **Docker Compose**, which `podman compose` runs, in preference to podman-compose: the package `docker-compose` on Debian 13, `docker-compose-v2` on Ubuntu 24.04 (Ubuntu's `docker-compose` is the old 1.29), or the release file `docker-compose-linux-x86_64` from https://github.com/docker/compose/releases, checked against its `.sha256` file and installed as `/usr/local/bin/docker-compose` with mode 755. It must be 2.24 or newer, and not 5.1.0 with Podman before 5.8: that release refuses engines whose API is older than 1.44, and Podman reports 1.44 from 5.8 on. `podman compose version` must print `Docker Compose version` and such a version; an old `docker-compose` 1.x on the `PATH` comes first, so remove it, or set `PODMAN_COMPOSE_PROVIDER` to the full path of Docker Compose 2 (on Ubuntu `/usr/libexec/docker/cli-plugins/docker-compose`). podman-compose reads these Compose files from version 1.4 on (1.6 with `compose.write.yaml`), but cannot run `scripts/smoke.sh` and `scripts/preflight.sh`.
 - **Podman's API socket**, which Docker Compose talks to: `systemctl --user enable --now podman.socket` as the user that runs the endpoint, in an SSH login as that user rather than after `su` or `sudo -u`; as root, `systemctl enable --now podman.socket`.
@@ -169,7 +169,7 @@ The secrets go into `.env` on the server and nowhere else (for the first run on 
 ### Steps
 
 ```
-git clone <this repository> && cd eoscloud-mcp-remote
+git clone https://github.com/nezhar/eoscloud-mcp.git && cd eoscloud-mcp
 cp .env.example .env && chmod 600 .env
 # fill .env: EXTERNAL_URL=https://HOST, TLS_ACCEPT_TOS=1, the GitHub keys with
 # GITHUB_ALLOWED_USERS, EOS_CLIENT_ID and EOS_CLIENT_SECRET; leave PASSWORD unset
