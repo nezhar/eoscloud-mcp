@@ -21,7 +21,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | --- | --- |
 | `docs/design.md` | The design |
 | `README.md`, `AGENTS.md`, `.gitignore`, `.env.example` | Explanation, rules, configuration template |
-| `Dockerfile`, `docker-entrypoint.sh` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
+| `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
@@ -42,6 +42,29 @@ Copy `.env.example` to `.env` and fill it in. `.env` is git-ignored and never co
 | `EOS_MCP_READ_ONLY` | `1` removes every tool that is not read-only |
 | `EOS_MCP_DISABLED_TOOLS` | Removes the three login tools as well; they do nothing useful with Client Credentials |
 | `EOS_MCP_MAX_RESPONSE_BYTES` | Caps a tool result at 120000 bytes, below the roughly 150,000 characters Claude's apps accept |
+
+## Versions
+
+Pinned by build arguments in the `Dockerfile`, as of 12 December 2026:
+
+| Program | Version | Build argument | Source |
+| --- | --- | --- | --- |
+| `mcp-auth-proxy` | 2.11.1 | `MCP_AUTH_PROXY_VERSION` | Binary copied from `ghcr.io/sigbit/mcp-auth-proxy:2.11.1` |
+| `eoscloud-mcp` | 0.21.1 | `EOSCLOUD_MCP_VERSION` | Package `eoscloud-mcp=0.21.1` from `https://apt.eoscloud.io/eoscloud-mcp` (trixie) |
+
+The base image is `debian:trixie-slim`, which eos cloud's apt repository requires.
+
+## Image
+
+`docker build -t eoscloud-mcp-remote:local .` builds the image. It runs as the user `mcp` (uid 10001) and keeps its state in the volume `/data`. Its entrypoint, `docker-entrypoint.sh`, refuses to start when:
+
+- no sign-in is configured (`PASSWORD`, `PASSWORD_HASH` and `GITHUB_CLIENT_ID` are all empty);
+- `GITHUB_CLIENT_ID` is set while `GITHUB_ALLOWED_USERS` and `GITHUB_ALLOWED_ORGS` are empty, because the proxy would then let every GitHub account in;
+- `GOOGLE_CLIENT_ID` or `OIDC_CLIENT_ID` is set, because their allow-lists have not been checked for this setup;
+- `EOS_MCP_READ_ONLY` is not `1`, `true` or `yes`, unless `ALLOW_WRITE_TOOLS=1` is set as well;
+- it is given arguments, which would bypass these checks.
+
+A healthy start writes a line like `eoscloud-mcp: 97 tools removed by EOS_MCP_READ_ONLY/EOS_MCP_ENABLED_TOOLS/EOS_MCP_DISABLED_TOOLS (74 remaining)` to the container log. Then `GET /healthz` answers `200`, and `/mcp` answers `401` without a token.
 
 ## Run it locally
 

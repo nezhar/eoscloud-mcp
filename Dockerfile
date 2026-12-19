@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+
+# One image with mcp-auth-proxy and eoscloud-mcp. The proxy starts
+# eoscloud-mcp as its stdio command and serves it at /mcp behind an OAuth
+# sign-in. When you change a version, update the section "Versions" in
+# README.md too.
+ARG MCP_AUTH_PROXY_VERSION=2.11.1
+ARG EOSCLOUD_MCP_VERSION=0.21.1
+
+# mcp-auth-proxy is a static Go binary; only the binary is taken from the
+# official image (Debian 12, root, Node.js and Python are left behind).
+FROM ghcr.io/sigbit/mcp-auth-proxy:${MCP_AUTH_PROXY_VERSION} AS proxy
+
+# The signing key of eos cloud's apt repository, dearmored in its own stage
+# so that curl and gpg stay out of the final image.
+FROM debian:trixie-slim AS apt-key
+SHELL ["/bin/sh", "-eux", "-c"]
+# hadolint ignore=DL3008
+RUN apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gpg; \
+    rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /tmp/eos.asc https://apt.eoscloud.io/eos.asc; \
+    gpg --dearmor -o /eoscloud.gpg /tmp/eos.asc
+
+FROM debian:trixie-slim
+ARG EOSCLOUD_MCP_VERSION
+SHELL ["/bin/sh", "-eux", "-c"]
+
+# eoscloud-mcp from eos cloud's signed apt repository, which supports Debian 13
+# ("trixie") only. The package holds the static binary /usr/bin/eoscloud-mcp;
+# package downloads are redirected to GitHub release files.
+COPY --from=apt-key /eoscloud.gpg /etc/apt/keyrings/eoscloud.gpg
+# ca-certificates is left unpinned on purpose: it should be the newest one.
+# hadolint ignore=DL3008
+RUN apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates; \
+    echo "deb [signed-by=/etc/apt/keyrings/eoscloud.gpg] https://apt.eoscloud.io/eoscloud-mcp trixie main" \
+        > /etc/apt/sources.list.d/eoscloud-mcp.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "eoscloud-mcp=${EOSCLOUD_MCP_VERSION}"; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=proxy /usr/local/bin/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+# A non-root user. eoscloud-mcp needs $HOME (or $XDG_CONFIG_HOME) to be set.
+# /data holds the proxy's certificates, token store and signing keys.
+RUN groupadd --gid 10001 mcp; \
+    useradd --uid 10001 --gid mcp --create-home --home-dir /home/mcp \
+        --shell /usr/sbin/nologin mcp; \
+    install -d -o mcp -g mcp -m 0700 /data
+
+ENV HOME=/home/mcp \
+    DATA_PATH=/data
+VOLUME ["/data"]
+USER 10001:10001
+WORKDIR /home/mcp
+
+# The proxy listens on 80 (HTTP) and 443 (TLS). Docker lets a non-root user
+# bind them inside the container's own network namespace.
+EXPOSE 80 443
+
+# mcp-auth-proxy shuts down cleanly on SIGINT only.
+STOPSIGNAL SIGINT
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
