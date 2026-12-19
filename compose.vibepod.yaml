@@ -13,6 +13,10 @@
 # The network must exist before the first up: VibePod creates it on its first
 # `vp run`. VIBEPOD_NETWORK names another network.
 #
+# VIBEPOD_PORT (8080 if unset) moves the endpoint to another port on
+# 127.0.0.1, when 8080 is taken. EXTERNAL_URL follows it, and the forward in
+# the agent container must listen on the same port.
+#
 # .env is optional here: the values below come from the shell (export) first,
 # then from .env. The eos cloud credentials are required; the tool settings
 # fall back to those of .env.example, so keep the defaults in line with it.
@@ -22,7 +26,10 @@ services:
     env_file: !override
       - path: .env
         required: false
+    ports: !override
+      - "127.0.0.1:${VIBEPOD_PORT:-8080}:80"
     environment:
+      EXTERNAL_URL: http://localhost:${VIBEPOD_PORT:-8080}
       EOS_CLIENT_ID: ${EOS_CLIENT_ID:?export EOS_CLIENT_ID or set it in .env}
       EOS_CLIENT_SECRET: ${EOS_CLIENT_SECRET:?export EOS_CLIENT_SECRET or set it in .env}
       EOS_MCP_READ_ONLY: ${EOS_MCP_READ_ONLY:-1}

@@ -11,6 +11,8 @@ This has not been run yet: neither the endpoint on `vibepod-network` nor a sign-
 
 VibePod creates `vibepod-network` on its first `vp run`; Compose refuses to start until it exists (`docker network ls` shows it). If yours has another name, set `VIBEPOD_NETWORK`.
 
+If port 8080 on the host is taken, for example by another local setup, pick another one with `VIBEPOD_PORT`, exported or in `.env`, for example `VIBEPOD_PORT=8090`. The endpoint then publishes that port on 127.0.0.1 and `EXTERNAL_URL` becomes `http://localhost:8090`; use that port everywhere below where 8080 appears, in the forward of the agent container too. The OAuth addresses only work when the agent and your browser use the same port.
+
 `.env` is optional with this override. Either fill it in as under "Run it locally", or export the credentials in the shell that runs Compose (a leading space keeps the line out of the shell history where `HISTCONTROL` contains `ignorespace`):
 
 ```
@@ -21,7 +23,7 @@ An exported value wins over `.env`. Without either, Compose stops with `export E
 
 ```
 docker compose -f compose.yaml -f compose.local.yaml -f compose.vibepod.yaml up --build -d
-curl -s http://localhost:8080/healthz
+curl -s http://localhost:${VIBEPOD_PORT:-8080}/healthz
 ```
 
 Stop it with the same three `-f` options and `down`, in a shell where the credentials are still exported (or `.env` exists), because Compose reads the files for `down` too. It is the same Compose project and volume as the plain local run (`eoscloud-mcp-remote-local`), so sign-ins carry over between the two.
