@@ -55,6 +55,13 @@ for tool in docker curl jq; do
         exit 2
     fi
 done
+# Every request gives up after 10 seconds, so that an endpoint that accepts the
+# connection but never answers cannot hold up the script. Defined after the
+# check above, which has to find the program and not this function.
+curl() {
+    command curl --max-time 10 "$@"
+}
+
 if ! docker compose version >/dev/null 2>&1; then
     printf 'smoke.sh: the Docker Compose plugin is required\n' >&2
     exit 2
@@ -136,13 +143,15 @@ if ! compose up --build --detach; then
     fail "docker compose up failed"
 fi
 
-i=0
+# The deadline is measured on the clock, so that slow answers count against it.
+start=$(date +%s)
 code=
-while [ "$i" -lt 90 ]; do
+while :; do
     code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/healthz" || true)
+    i=$(($(date +%s) - start))
     [ "$code" = 200 ] && break
+    [ "$i" -ge 90 ] && break
     sleep 1
-    i=$((i + 1))
 done
 
 if [ "$code" != 200 ]; then
