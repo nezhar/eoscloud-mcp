@@ -59,7 +59,10 @@ COPY --from=proxy /usr/local/bin/mcp-auth-proxy /usr/local/bin/mcp-auth-proxy
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # A non-root user. eoscloud-mcp needs $HOME (or $XDG_CONFIG_HOME) to be set.
-# /data holds the proxy's certificates, token store and signing keys.
+# /data holds the proxy's certificates, token store and signing keys; it needs
+# persistent storage, which compose.yaml mounts there. The Dockerfile does not
+# declare it as a mount point, because Railway refuses to build a Dockerfile
+# that does (docs/design.md, "On Railway"); CI checks that it stays that way.
 RUN groupadd --gid 10001 mcp; \
     useradd --uid 10001 --gid mcp --create-home --home-dir /home/mcp \
         --shell /usr/sbin/nologin mcp; \
@@ -67,7 +70,8 @@ RUN groupadd --gid 10001 mcp; \
 
 ENV HOME=/home/mcp \
     DATA_PATH=/data
-VOLUME ["/data"]
+# Started as root anyway (on Railway), the entrypoint hands /data to this user
+# and drops to it with setpriv from util-linux, which the base image has.
 USER 10001:10001
 WORKDIR /home/mcp
 

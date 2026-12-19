@@ -7,6 +7,9 @@
 #      container from starting.
 #   4. With compose.nginx.yaml the endpoint serves plain HTTP on 127.0.0.1 only
 #      and still hands out its https:// address.
+#   5. As on Railway: started as root with a data directory that belongs to
+#      root, it runs as uid 10001 and answers Railway's health check on PORT;
+#      each Railway setting that would not work stops it from starting.
 # Needs a Docker engine with Compose 2.24 or newer, curl and jq. Uses port 8080
 # on localhost. Exits 0 only when every check passes.
 #
@@ -68,6 +71,12 @@ wait_for_healthz() {
 cleanup() {
     if [ -n "$container" ]; then
         docker rm -fv "$container" >/dev/null 2>&1 || true
+    fi
+    # Part 5 hands these files to uid 10001; give them back before deleting.
+    if [ -d "$tmp/railway-data" ]; then
+        docker run --rm --user 0 --entrypoint chown \
+            --mount "type=bind,source=$tmp/railway-data,target=/data" "$IMAGE" \
+            -hR "$(id -u):$(id -g)" /data >/dev/null 2>&1 || true
     fi
     if [ -n "$stack_up" ]; then
         docker compose -p "$PROJECT" down >/dev/null 2>&1 || true
@@ -258,8 +267,9 @@ stack_up=
 
 # Starts the image detached with the given docker run arguments. With
 # "refuse", passes when the container exits within 20 seconds with the
-# entrypoint's refusal; with "start", passes when it is still running after 10
-# seconds.
+# entrypoint's refusal, which has to contain expect_text when that is set; with
+# "start", passes when it is still running after 10 seconds.
+expect_text=
 start_case() {
     expect=$1
     description=$2
@@ -287,7 +297,8 @@ start_case() {
 
     case "$expect:$status" in
         refuse:exited | refuse:dead)
-            if [ -n "$refusal" ] && [ "$exit_code" -ne 0 ]; then
+            if [ -n "$refusal" ] && [ "$exit_code" -ne 0 ] \
+                && case "$refusal" in *"$expect_text"*) true ;; *) false ;; esac; then
                 pass "$description: $refusal"
             else
                 fail "$description: exited with status $exit_code, but not with the entrypoint's refusal: $(tail -n 1 "$tmp/case.log")"
@@ -392,6 +403,106 @@ fi
 
 compose_nginx down >/dev/null 2>&1 || fail "docker compose down failed"
 stack_up=
+
+# --- Part 5: as on Railway ----------------------------------------------------
+
+# Railway starts the container as root when RAILWAY_RUN_UID=0, mounts its volume
+# as root, health-checks PORT and sets RAILWAY_* variables (docs/railway.md).
+# The start case mounts a directory that already holds files of another user
+# and a link to a file outside, as after a restore; the refusal cases mount an
+# empty tmpfs that belongs to root.
+section "Part 5: as on Railway"
+
+RAILWAY="-e RAILWAY_ENVIRONMENT_ID=smoke -e RAILWAY_VOLUME_MOUNT_PATH=/data -e PORT=8080"
+ROOT_OWNED_DATA="--mount type=tmpfs,destination=/data,tmpfs-mode=0755"
+mkdir -p "$tmp/railway-data/certs"
+: >"$tmp/railway-data/db"
+ln -s /etc/passwd "$tmp/railway-data/link"
+chmod 0755 "$tmp/railway-data"
+RAILWAY_DATA="--mount type=bind,source=$tmp/railway-data,target=/data"
+
+container=eoscloud-mcp-smoke-$$
+docker rm -fv "$container" >/dev/null 2>&1 || true
+# shellcheck disable=SC2086
+docker run -d --name "$container" --user 0 $RAILWAY_DATA -p 127.0.0.1:8080:8080 \
+    $GOOD $RAILWAY "$IMAGE" >/dev/null
+
+if ! wait_for_healthz; then
+    fail "started as root, GET /healthz on PORT did not return 200 within 90 seconds (last status: $code); container log:"
+    docker logs --tail 20 "$container" 2>&1 | sed 's/^/      /'
+else
+    pass "started as root, GET /healthz on PORT returned 200 after about $i seconds"
+
+    code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: healthcheck.railway.app' "$BASE_URL/healthz" || true)
+    if [ "$code" = 200 ]; then
+        pass "GET /healthz for the host healthcheck.railway.app returned 200"
+    else
+        fail "GET /healthz for the host healthcheck.railway.app returned $code; Railway's deploy health check would fail"
+    fi
+
+    # One line per running process of the two programs (zombies run nothing):
+    # name, the four user IDs and the four group IDs (real, effective, saved,
+    # file system), supplementary groups, no_new_privs, and whether its parent
+    # is still the entrypoint, separated by |.
+    # shellcheck disable=SC2016
+    docker exec --user 10001 "$container" sh -c '
+        field() { sed -n "s/^$1:[[:space:]]*//p" "$status" | tr -s "[:space:]" " " | sed "s/ $//"; }
+        for status in /proc/[0-9]*/status; do
+            name=$(field Name 2>/dev/null) || continue
+            case "$name" in mcp-auth-proxy | eoscloud-mcp) ;; *) continue ;; esac
+            case "$(field State)" in Z*) continue ;; esac
+            ppid=$(field PPid)
+            parent=no
+            if [ "$ppid" != 0 ] && tr "\0" " " <"/proc/$ppid/cmdline" 2>/dev/null | grep -q docker-entrypoint; then
+                parent=yes
+            fi
+            printf "%s|%s|%s|%s|%s|%s\n" "$name" "$(field Uid)" "$(field Gid)" "$(field Groups)" "$(field NoNewPrivs)" "$parent"
+        done' >"$tmp/railway.procs" 2>&1 || true
+    ids='10001 10001 10001 10001'
+    if grep -q '^mcp-auth-proxy|' "$tmp/railway.procs" && grep -q '^eoscloud-mcp|' "$tmp/railway.procs" \
+        && ! grep -v "^[a-z-]*|$ids|$ids||1|no\$" "$tmp/railway.procs" >/dev/null; then
+        pass "mcp-auth-proxy and eoscloud-mcp run as uid and gid 10001, without supplementary groups, with no_new_privs, and not under the entrypoint"
+    else
+        fail "the processes do not all run as uid and gid 10001 with no_new_privs: $(tr '\n' ';' <"$tmp/railway.procs")"
+    fi
+
+    # shellcheck disable=SC2016
+    owners=$(docker exec "$container" sh -c 'stat -c "%u %a" "$DATA_PATH"; find "$DATA_PATH" ! -user 10001; stat -c "%u" /etc/passwd' 2>&1 || true)
+    if [ "$owners" = "10001 700
+0" ]; then
+        pass "the volume and every file on it belong to uid 10001, and the file a link on it points to does not"
+    else
+        fail "after the start, owner and mode of the volume, the files on it not owned by uid 10001, and the owner of /etc/passwd are: $(printf '%s' "$owners" | tr '\n' ';')"
+    fi
+fi
+docker rm -fv "$container" >/dev/null 2>&1 || true
+container=
+# Give the files back, so that the cleanup can delete them.
+# shellcheck disable=SC2086
+docker run --rm --user 0 --entrypoint chown $RAILWAY_DATA "$IMAGE" -hR "$(id -u):$(id -g)" /data >/dev/null 2>&1 || true
+
+# Each refusal case adds exactly one fault to the setup above.
+# shellcheck disable=SC2086
+{
+    expect_text="RAILWAY_RUN_UID=0"
+    start_case refuse "Railway volume without RAILWAY_RUN_UID=0" $ROOT_OWNED_DATA $GOOD $RAILWAY
+    expect_text="NO_AUTO_TLS=true"
+    start_case refuse "on Railway with automatic TLS" --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e NO_AUTO_TLS=
+    expect_text="https://"
+    start_case refuse "on Railway with an http:// address" \
+        --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e EXTERNAL_URL=http://mcp.example.com
+    expect_text="from 1 to 65535"
+    start_case refuse "on Railway with PORT not a number" --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e PORT=web
+    expect_text="must be :8080"
+    start_case refuse "on Railway listening on another port" --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e LISTEN=:80
+    expect_text="must be :8080"
+    start_case refuse "on Railway listening on loopback only" \
+        --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e LISTEN=127.0.0.1:8080
+    expect_text="mount the volume at /data"
+    start_case refuse "Railway volume mounted elsewhere" \
+        --user 0 $ROOT_OWNED_DATA $GOOD $RAILWAY -e RAILWAY_VOLUME_MOUNT_PATH=/app/data
+    expect_text=
+}
 
 # --- Result -------------------------------------------------------------------
 

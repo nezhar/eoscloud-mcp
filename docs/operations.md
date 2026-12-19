@@ -12,6 +12,8 @@ The routine jobs for the hosted eoscloud MCP endpoint. `HOST` is the endpoint's 
   - `secret` and `private_key.pem`: the keys that sign cookies and tokens.
 - Behind nginx, `.env` sets `COMPOSE_FILE=compose.yaml:compose.nginx.yaml`, so every command below works unchanged. The certificate is then nginx's, renewed the way the server renews its other certificates; the volume has no `certs`, and the endpoint listens on `127.0.0.1:8180` (or on `LOCAL_PORT` from `.env`).
 
+On Railway instead of a server, read "Operating it" in [railway.md](railway.md) first: it lists what differs from the steps below.
+
 Run every command below in the checkout on the server unless a step says otherwise. After a change to `.env`, use `docker compose up -d`, which recreates the container with the new values; `docker compose restart` keeps the old ones.
 
 ## 1. Update

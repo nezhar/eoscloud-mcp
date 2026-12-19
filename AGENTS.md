@@ -14,6 +14,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `compose.write.yaml`, `.env.write.example`, `docs/write-endpoint.md` | Optional second endpoint with tools that change resources, off unless turned on |
+| `docs/railway.md` | Guide for running the endpoint on Railway instead of a server |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
 | `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
@@ -22,7 +23,8 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 
 ## Rules
 
-- Never commit secrets. Real values live only in `.env` and `.env.write`, which are git-ignored. `.env.example` and `.env.write.example` hold keys and comments, never real values.
+- Never commit secrets. Real values live only in `.env` and `.env.write`, which are git-ignored, or in sealed Railway variables. `.env.example` and `.env.write.example` hold keys and comments, never real values.
+- Keep the word "volume" out of the `Dockerfile`, comments included: Railway refuses to build a Dockerfile with a `VOLUME` instruction, and CI checks for the word.
 - Pin versions (image tags, package versions) and record them in `README.md`. The one exception is Debian: the base image `debian:trixie-slim` and the Debian packages installed from its archive (`ca-certificates`, and `curl` and `gpg` in the stage that fetches the apt key) stay unpinned, because Debian removes superseded package versions from its archive and a rebuild should pick up their security updates.
 - Shell scripts are POSIX `sh`, start with `set -eu` and pass `shellcheck`.
 - The Compose files are named `compose.yaml`, `compose.local.yaml`, `compose.nginx.yaml` and `compose.write.yaml`.
