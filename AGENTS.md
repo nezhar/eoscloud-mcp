@@ -12,6 +12,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
+| `compose.vibepod.yaml`, `docs/vibepod.md` | Override on top of `compose.local.yaml` that attaches the local endpoint to VibePod's network, and the guide for agents in VibePod containers |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `compose.write.yaml`, `.env.write.example`, `docs/write-endpoint.md` | Optional second endpoint with tools that change resources, off unless turned on |
 | `docs/railway.md` | Guide for running the endpoint on Railway instead of a server |
@@ -27,7 +28,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 - Keep the word "volume" out of the `Dockerfile`, comments included: Railway refuses to build a Dockerfile with a `VOLUME` instruction, and CI checks for the word.
 - Pin versions (image tags, package versions) and record them in `README.md`. The one exception is Debian: the base image `debian:trixie-slim` and the Debian packages installed from its archive (`ca-certificates`, and `curl` and `gpg` in the stage that fetches the apt key) stay unpinned, because Debian removes superseded package versions from its archive and a rebuild should pick up their security updates.
 - Shell scripts are POSIX `sh`, start with `set -eu` and pass `shellcheck`.
-- The Compose files are named `compose.yaml`, `compose.local.yaml`, `compose.nginx.yaml` and `compose.write.yaml`.
+- The Compose files are named `compose.yaml`, `compose.local.yaml`, `compose.vibepod.yaml`, `compose.nginx.yaml` and `compose.write.yaml`.
 - The read-only endpoint stays read-only. Tools that change resources belong to the optional write endpoint only, never to `.env.example` or `compose.yaml`.
 - Write in English.
 

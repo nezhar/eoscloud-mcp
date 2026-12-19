@@ -25,6 +25,7 @@ eos cloud API   ---- one Realm, credentials without roles
 | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
+| `compose.vibepod.yaml`, `docs/vibepod.md` | Override on top of `compose.local.yaml` that attaches the local endpoint to VibePod's network, and the guide for agents in VibePod containers |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `compose.write.yaml`, `.env.write.example`, `docs/write-endpoint.md` | Optional second endpoint with tools that change resources, off unless turned on |
 | `docs/railway.md` | Guide for running the endpoint on Railway instead of a server |
@@ -106,6 +107,8 @@ docker compose -f compose.yaml -f compose.local.yaml down
 ```
 
 `down` keeps the volume `eoscloud-mcp-remote-local_proxy-data`, so registered clients and their tokens survive a restart.
+
+To test it from an agent in a VibePod container, add `-f compose.vibepod.yaml`, which attaches the endpoint to `vibepod-network`; [docs/vibepod.md](docs/vibepod.md) has the port forwards and the sign-in.
 
 ### On a test host
 

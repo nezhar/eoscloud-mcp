@@ -1,0 +1,27 @@
+# Override on top of compose.local.yaml, so that agents in VibePod containers
+# can test the endpoint:
+#   docker compose -f compose.yaml -f compose.local.yaml -f compose.vibepod.yaml up --build -d
+#
+# The endpoint joins VibePod's network as eoscloud-mcp and keeps every setting
+# of compose.local.yaml, EXTERNAL_URL=http://localhost:8080 included: Pi and
+# the MCP SDK refuse OAuth over plain HTTP to any host but localhost and
+# 127.0.0.1, so an address like http://eoscloud-mcp:8080 cannot sign in. The
+# agent container therefore forwards its own localhost:8080 to eoscloud-mcp:80
+# (docs/vibepod.md). Every container on that network can reach the endpoint
+# and its password login (local-test); run it only on your own machine.
+#
+# The network must exist before the first up: VibePod creates it on its first
+# `vp run`. VIBEPOD_NETWORK in .env names another network.
+
+services:
+  mcp:
+    networks:
+      default:
+      vibepod:
+        aliases:
+          - eoscloud-mcp
+
+networks:
+  vibepod:
+    name: ${VIBEPOD_NETWORK:-vibepod-network}
+    external: true
