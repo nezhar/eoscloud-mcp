@@ -55,6 +55,8 @@ Pinned by build arguments in the `Dockerfile`, as of 12 December 2026:
 
 The base image is `debian:trixie-slim`, which eos cloud's apt repository requires.
 
+The CI workflow pins its one action, `actions/checkout`, to v7.0.1 by commit (`3d3c42e5aac5ba805825da76410c181273ba90b1`) in `.github/workflows/ci.yaml`.
+
 ## Image
 
 `docker build -t eoscloud-mcp-remote:local .` builds the image. It runs as the user `mcp` (uid 10001) and keeps its state in the volume `/data`. Its entrypoint, `docker-entrypoint.sh`, refuses to start when:
