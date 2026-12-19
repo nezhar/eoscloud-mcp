@@ -143,11 +143,17 @@ check_identity() {
         fi
     done
 
+    # The entrypoint accepts either allow-list, as the proxy does.
     allowed=$(env_value "$service" GITHUB_ALLOWED_USERS)
+    allowed_orgs=$(env_value "$service" GITHUB_ALLOWED_ORGS)
     if has_entry "$allowed"; then
         pass "$service: GITHUB_ALLOWED_USERS is $allowed"
-    else
-        fail "$service: GITHUB_ALLOWED_USERS is empty; the image refuses to start without it"
+    fi
+    if has_entry "$allowed_orgs"; then
+        pass "$service: GITHUB_ALLOWED_ORGS is $allowed_orgs"
+    fi
+    if ! has_entry "$allowed" && ! has_entry "$allowed_orgs"; then
+        fail "$service: GITHUB_ALLOWED_USERS and GITHUB_ALLOWED_ORGS are both empty; the image refuses to start without one of them"
     fi
 
     if [ -n "$(env_value "$service" PASSWORD)" ] || [ -n "$(env_value "$service" PASSWORD_HASH)" ]; then
