@@ -13,6 +13,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
 | `docs/operations.md` | Runbook |
+| `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
 
 ## Rules
 
@@ -24,10 +25,11 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 
 ## Commands
 
-Available once the later tasks are done:
-
 ```
 docker build -t eoscloud-mcp-remote:local .
 docker compose -f compose.yaml -f compose.local.yaml up --build -d
 sh scripts/smoke.sh
+shellcheck docker-entrypoint.sh scripts/*.sh
 ```
+
+CI (`.github/workflows/ci.yaml`) runs the last two on every push, on pull requests and once a week. Keep the workflow's steps in line with these commands.

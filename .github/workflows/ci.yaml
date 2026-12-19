@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Weekly, so that a broken upstream (eos cloud's apt repository, the
+    # pinned mcp-auth-proxy image, the Debian base image) shows up early.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run shellcheck
+        run: shellcheck docker-entrypoint.sh scripts/*.sh
+
+  smoke:
+    name: Image and smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the tool versions
+        run: |
+          docker version --format 'Docker {{.Server.Version}}'
+          docker compose version
+          jq --version
+      - name: Build the image
+        run: docker build --pull -t eoscloud-mcp-remote:local .
+      - name: Run the smoke test
+        run: |
+          cp .env.example .env
+          sh scripts/smoke.sh
