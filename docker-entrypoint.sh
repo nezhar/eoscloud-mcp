@@ -74,28 +74,13 @@ if [ -n "${GOOGLE_CLIENT_ID:-}" ] || [ -n "${OIDC_CLIENT_ID:-}" ]; then
     fail "Google and OIDC sign-in are not supported by this image; use GitHub sign-in"
 fi
 
-# 4. Read-only mode, parsed the way eoscloud-mcp parses it: trimmed, any case,
-#    one of 1, true or yes.
-read_only=$(printf '%s' "${EOS_MCP_READ_ONLY:-}" \
-    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
-    | tr '[:upper:]' '[:lower:]')
-case "$read_only" in
-    1 | true | yes) ;;
-    *)
-        if [ "${ALLOW_WRITE_TOOLS:-}" != 1 ]; then
-            fail "EOS_MCP_READ_ONLY is not set to 1, so tools that change eos cloud resources would be offered; set EOS_MCP_READ_ONLY=1 (or ALLOW_WRITE_TOOLS=1 on purpose)"
-        fi
-        warn "EOS_MCP_READ_ONLY is off and ALLOW_WRITE_TOOLS=1: tools that change eos cloud resources are offered"
-        ;;
-esac
-
-# 5. The endpoint acts as one eos cloud identity: Client Credentials. Without
+# 4. The endpoint acts as one eos cloud identity: Client Credentials. Without
 #    them eoscloud-mcp waits for a device-flow login that nobody can complete.
 if [ -z "${EOS_CLIENT_ID:-}" ] || [ -z "${EOS_CLIENT_SECRET:-}" ]; then
     fail "EOS_CLIENT_ID and EOS_CLIENT_SECRET must both be set; the endpoint signs in to eos cloud with Client Credentials"
 fi
 
-# 6. The login tools would let anyone who signs in attach another eos cloud
+# 5. The login tools would let anyone who signs in attach another eos cloud
 #    identity to the shared endpoint. A tool is offered unless a pattern in
 #    EOS_MCP_DISABLED_TOOLS matches it, or EOS_MCP_ENABLED_TOOLS is set and no
 #    pattern in it matches. Shell patterns stand in for Go's path.Match here.
@@ -152,7 +137,7 @@ for tool in eos_login_start eos_login_complete eos_logout; do
     fi
 done
 
-# 7. Anywhere but on localhost, a password is one shared secret on a sign-in
+# 6. Anywhere but on localhost, a password is one shared secret on a sign-in
 #    page without a lockout, so it has to be long. The address is compared in
 #    lower case.
 external_url=$(printf '%s' "${EXTERNAL_URL:-}" | tr '[:upper:]' '[:lower:]')
@@ -184,7 +169,7 @@ case "$local_only" in
         ;;
 esac
 
-# 8. On Railway (docs/railway.md), which sets RAILWAY_ENVIRONMENT_ID. Railway
+# 7. On Railway (docs/railway.md), which sets RAILWAY_ENVIRONMENT_ID. Railway
 #    serves HTTPS itself, sends its deploy health check to the port in PORT,
 #    and reaches the container from outside on the domain's port, which the
 #    guide sets to the same number.
@@ -226,7 +211,7 @@ if [ -n "${RAILWAY_ENVIRONMENT_ID:-}" ]; then
     fi
 fi
 
-# 9. The proxy keeps its signing key and the tokens it issued in DATA_PATH.
+# 8. The proxy keeps its signing key and the tokens it issued in DATA_PATH.
 if [ -n "${DATA_PATH:-}" ] && [ -d "$DATA_PATH" ] \
     && { ! [ -w "$DATA_PATH" ] || ! [ -x "$DATA_PATH" ]; }; then
     fail "uid $(id -u) cannot write to DATA_PATH ($DATA_PATH); on Railway, set RAILWAY_RUN_UID=0 (docs/railway.md); with Docker, the volume must belong to uid 10001"

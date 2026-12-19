@@ -28,7 +28,7 @@ curl -s http://localhost:${VIBEPOD_PORT:-8080}/healthz
 
 Stop it with the same three `-f` options and `down`, in a shell where the credentials are still exported (or `.env` exists), because Compose reads the files for `down` too. It is the same Compose project and volume as the plain local run (`eoscloud-mcp-remote-local`), so sign-ins carry over between the two.
 
-Every container on `vibepod-network` can reach the endpoint, and the password `local-test` lets any of them sign in. Run it only on your own machine, and only with read-only test credentials.
+Every container on `vibepod-network` can reach the endpoint, and the password `local-test` lets any of them sign in. Every one of them can then use the full tool set, tools that create, change and delete included, within the role of the credentials. Run it only on your own machine, with test credentials of their own that have the smallest role for the test and expire soon.
 
 ## Forward the ports in the agent container
 

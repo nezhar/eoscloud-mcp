@@ -24,7 +24,7 @@ New versions are listed at https://github.com/eoscloud/eoscloud-mcp/releases and
 
 The CI workflow builds the image and runs the smoke test every Monday as well. When that run fails while nothing in the repository changed, an upstream source has changed: read the failed step in the Actions tab. A failed `apt-get install` of `eoscloud-mcp` usually means that the pinned version left eos cloud's apt repository, and a failed `FROM` that the pinned image digest is gone. GitHub turns scheduled workflows off after 60 days without activity in a public repository; turn it on again in the Actions tab.
 
-1. Read the release notes of `eoscloud-mcp` for new tools. `EOS_MCP_READ_ONLY=1` hides a new tool that is not read-only, but a new read-only tool is offered at once, and the smoke test prints the tool count, so compare it with the last count.
+1. Read the release notes of `eoscloud-mcp` for new tools. Every new tool is offered at once, including tools that create, change or delete, unless `EOS_MCP_DISABLED_TOOLS` matches it; the role of the Client Credentials still limits what it can do. The smoke test prints the tool count, so compare it with the last count, and add a new tool to `EOS_MCP_DISABLED_TOOLS` if it should stay off.
 2. On your own machine, change the default of `EOSCLOUD_MCP_VERSION` or `MCP_AUTH_PROXY_VERSION` in the `Dockerfile`. The `eoscloud-mcp` version must be a version of the apt package, as listed by:
 
    ```
@@ -72,9 +72,9 @@ docker compose up -d
 
 Expires on: ____
 
-The Client Credentials `mcp-remote-readonly` expire on the date set when they were created. Rotate them before that date.
+The Client Credentials `mcp-remote` expire on the date set when they were created. Rotate them before that date.
 
-1. In the eos cloud console, open the settings of the same Realm, and there the team section. Choose **Create credentials**: name `mcp-remote-readonly`, a new expiry date, no roles. Copy the Client ID and the secret into the password manager; the secret is shown only once.
+1. In the eos cloud console, open the settings of the same Realm, and there the team section. Choose **Create credentials**: name `mcp-remote`, a new expiry date, and the same role as the old set. Copy the Client ID and the secret into the password manager; the secret is shown only once.
 2. On the server, put them into `EOS_CLIENT_ID` and `EOS_CLIENT_SECRET` in `.env`, then:
 
    ```
@@ -161,7 +161,7 @@ On the eos cloud side, the audit log labels actions taken with Client Credential
 
 ## 6. Someone unexpected signed in, or a secret leaked
 
-Work through every step. Starting the endpoint again before step 4 lets everyone who was signed in back in, because sessions survive a restart. With the write endpoint on, follow "Operating it" in `docs/write-endpoint.md` as well.
+Work through every step. Starting the endpoint again before step 4 lets everyone who was signed in back in, because sessions survive a restart.
 
 1. Save the log, then stop the endpoint. `stop` keeps the containers, so their logs stay too, and the volume:
 
@@ -170,7 +170,7 @@ Work through every step. Starting the endpoint again before step 4 lets everyone
    docker compose stop
    ```
 
-2. Cut the access to eos cloud whatever else is wrong: delete the Client Credentials `mcp-remote-readonly` in the eos cloud console (Realm settings, team section).
+2. Cut the access to eos cloud whatever else is wrong: delete the Client Credentials `mcp-remote` in the eos cloud console (Realm settings, team section).
 3. Find out what happened: who signed in, from the saved log, and what was called in eos cloud, from the audit log in the console. Look at the time before the incident too. The query of section 5, on the saved log:
 
    ```

@@ -6,11 +6,12 @@ Status: draft of 12 December 2026, updated on 19 December 2026. The design was c
 
 Make eos cloud's MCP server (`eoscloud-mcp`) usable from Claude on the web, desktop and mobile, from Claude Code, and from other MCP clients that connect to a URL, through one public HTTPS endpoint with a sign-in.
 
-The first version is read-only: it can list and inspect eos cloud resources and cannot change them.
+The endpoint offers the full tool set of `eoscloud-mcp`: it can list and inspect eos cloud resources, and create, change and delete them, within the role of its Client Credentials. Only the login tools and the object storage user tools stay off.
+
+On 19 December 2026 this replaced the first version, which was read-only and had an optional second endpoint for tools that change resources (`compose.write.yaml`). One endpoint with the full tool set is what the setup is for now; the separate write endpoint and its files were removed.
 
 ## Not in the first version
 
-- Write access (create, change, delete, power, run commands). See "Later options".
 - A separate eos cloud identity per person. Everyone who may sign in shares one service identity.
 - High availability. It is one container on one server.
 
@@ -29,10 +30,10 @@ MCP client (Claude, Claude Code, ...)
 mcp-auth-proxy  ---- sign-in page: GitHub login, allow-list of usernames
       |  stdio (one child process in the same container)
       v
-eoscloud-mcp    ---- read-only tool set
+eoscloud-mcp    ---- full tool set, without login and object storage user tools
       |  HTTPS, OAuth2 client-credentials flow
       v
-eos cloud API   ---- one Realm, credentials without roles
+eos cloud API   ---- one Realm, credentials with the smallest role that does the job
 ```
 
 One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/mcp-auth-proxy, MIT licence, 2.11.1 of 2 December 2026) starts `eoscloud-mcp` as its stdio command and serves it at `https://HOST/mcp`. It is the OAuth 2.1 authorization server that MCP clients expect, gets its certificate from Let's Encrypt, and hands the actual login to GitHub. On a server where nginx already serves ports 80 and 443, nginx holds the certificate instead; see "Behind nginx". Without a server, the same image can run on Railway; see "On Railway".
@@ -64,7 +65,6 @@ The image refuses to start when:
 - no sign-in is configured, or only one of the GitHub client ID and secret;
 - GitHub sign-in is configured without an allow-list. This check matters most: with a GitHub app and an empty allow-list, `mcp-auth-proxy` lets every GitHub account in;
 - Google or OIDC sign-in is configured (their allow-lists are unchecked);
-- `EOS_MCP_READ_ONLY` is not `1`, `true` or `yes`, unless `ALLOW_WRITE_TOOLS=1` says that tools which change resources are wanted;
 - the eos cloud Client Credentials are missing;
 - a tool list holds anything besides names, `*` and `?`, which the next check could not read the way `eoscloud-mcp` does;
 - a login tool would be offered, which would let anyone who signs in attach another eos cloud identity;
@@ -94,8 +94,8 @@ Every flag of `mcp-auth-proxy` has an environment variable, and a flag wins over
 | Key | Value | Purpose |
 | --- | --- | --- |
 | `EOS_CLIENT_ID`, `EOS_CLIENT_SECRET` | Client Credentials of the service identity | Turns on the client-credentials flow. These tokens are kept in memory only |
-| `EOS_MCP_READ_ONLY` | `1` | Removes every tool that is not read-only. In 0.21.1 that leaves 74 of 171 tools, plus three login tools |
-| `EOS_MCP_DISABLED_TOOLS` | `eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*` | Removes the three login tools as well. With client credentials they do nothing useful, and a shared endpoint must not offer them; the image refuses to start if one would be offered. Also removes the two read-only object storage user tools (see Security), which leaves 72 tools |
+| `EOS_MCP_READ_ONLY` | `0` | Keeps the tools that create, change and delete resources. `1` would remove every tool that is not read-only, which in 0.21.1 leaves 74 of 171 tools |
+| `EOS_MCP_DISABLED_TOOLS` | `eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*` | Removes the three login tools. With client credentials they do nothing useful, and a shared endpoint must not offer them; the image refuses to start if one would be offered. Also removes the six object storage user tools (see Security), which `scripts/preflight.sh` checks. That leaves 162 of 171 tools in 0.21.1, a number worked out from the tool lists |
 | `EOS_MCP_ENABLED_TOOLS` | unset | Optional. Keeps only matching tools, for example `eos_compute_*,eos_object_storage_*,eos_whoami,eos_search` |
 | `EOS_MCP_MAX_RESPONSE_BYTES` | `120000` | The default is 262144 (256 KiB). Claude's hosted apps accept about 150,000 characters per tool result |
 | `EOS_MCP_ALLOW_LOCAL_FILES` | unset | Keeps `eos_compute_vm_push` from reading files on the server |
@@ -127,7 +127,7 @@ The same image and Compose files run under Podman, with Docker Compose as the pr
 - Docker lowers `net.ipv4.ip_unprivileged_port_start` to 0 in every container with its own network namespace; Podman leaves the kernel's 1024. As uid 10001 without capabilities, the proxy could then not listen on 80 and 443. `compose.yaml` sets the value itself, which changes nothing under Docker and nothing outside the container.
 - buildah, Podman's builder, writes OCI images by default and leaves `SHELL` out of them: older versions ignore it, so `RUN` would lose `-eux`. Every `RUN` sets it itself.
 - Images that Docker Compose builds through Podman's API are named `docker.io/library/…` unless the name has a registry, and `podman run` may not find them by the short name; the images are named `localhost/eoscloud-mcp-remote:…`. The proxy image is pulled by its digest alone, which is what Docker uses anyway when a reference has both, and the entrypoint's mode is set in a `RUN`; Podman 3.2 and older refused one or the other, and every builder reads these.
-- podman-compose reads `!override` from version 1.4 on, and together with `extends` (in `compose.write.yaml`) from 1.6; it cannot run the scripts, which read `config --format json` and `ps --status`. Docker Compose can, and `podman compose` (from Podman 4.7 on) prefers it. Docker Compose 5.1.0 alone uses a Docker client that refuses an API older than 1.44 (later releases accept 1.40 again); Podman's compatible API reports 1.41 up to 5.7 and 1.44 from 5.8 on. So that one release does not work with older Podman.
+- podman-compose reads `!override` from version 1.4 on; it cannot run the scripts, which read `config --format json` and `ps --status`. Docker Compose can, and `podman compose` (from Podman 4.7 on) prefers it. Docker Compose 5.1.0 alone uses a Docker client that refuses an API older than 1.44 (later releases accept 1.40 again); Podman's compatible API reports 1.41 up to 5.7 and 1.44 from 5.8 on. So that one release does not work with older Podman.
 - Rootless, the host's own `ip_unprivileged_port_start` decides whether ports 80 and 443 can be published; preflight checks it.
 - Podman accepts the `json-file` log driver but writes its own format, and honours `max-size` without `max-file`: at 10 MB it truncates the log.
 - `restart: unless-stopped` brings the container back after a reboot only from Podman 5.8.2 on, with `podman-restart.service`; before, that service starts only `restart: always` containers (5.8.0 and 5.8.1 had a bug there). The policy stays `unless-stopped`, so that an endpoint stopped on purpose, as in the incident steps, stays stopped.
@@ -135,19 +135,22 @@ The same image and Compose files run under Podman, with Docker Compose as the pr
 ## Two sign-ins, kept apart
 
 1. **Client to proxy.** OAuth 2.1 with PKCE (S256). The client registers itself with the proxy (`/.idp/register`) and sends the person to the proxy's sign-in page. The proxy sends them on to GitHub and lets in only the usernames in `GITHUB_ALLOWED_USERS`. Requests without a valid token get a 401 whose `WWW-Authenticate` header points to `/.well-known/oauth-protected-resource`, which is how clients find the sign-in. Access tokens are valid for up to 24 hours. Each renewal also hands out a new refresh token valid for another 30 days, so a session that is used at least once every 30 days does not end by itself.
-2. **Server to eos cloud.** The OAuth2 client-credentials flow with one dedicated set of Client Credentials. They are created in the settings of one Realm (team section, **Create credentials**) with a name, an expiry date and roles. This design gives them no roles, which for a member of a Realm means read-only access. The secret is shown once. eos cloud labels actions taken with Client Credentials in its audit log.
+2. **Server to eos cloud.** The OAuth2 client-credentials flow with one dedicated set of Client Credentials. They are created in the settings of one Realm (team section, **Create credentials**) with a name, an expiry date and roles. This design gives them the smallest role that does the job, for example Compute VM Manager to manage virtual machines; Realm Admin only if that is really intended. The role, not the tool list, is the limit of what the endpoint can change. The secret is shown once. eos cloud labels actions taken with Client Credentials in its audit log.
 
-The second identity is shared: whoever passes the first sign-in sees what the service identity sees. That is why the first version is read-only twice over, in the tool set and in the roles.
+The second identity is shared: whoever passes the first sign-in can do what the service identity can do. That is why the role matters most: it is the one limit that applies to every person on the allow-list.
 
 ## Security
 
 - **Public surface.** Ports 80 and 443 stay open to the whole internet. Limiting them to Anthropic's address range (160.79.104.0/21) is not an option: the sign-in page must be reachable from the person's browser, Let's Encrypt checks the domain from its own addresses, and all connector traffic comes from that one range whichever Claude user it belongs to, so the range says nothing about who is calling. The sign-in is the control.
 - **The allow-list.** An empty `GITHUB_ALLOWED_USERS` means everyone. The start-up check and the acceptance check with a foreign GitHub account guard against that.
-- **Least privilege.** Credentials for one Realm without roles, a read-only tool set, no login tools, no access to local files.
-- **What "read-only" includes.** The 74 read-only tools cover compute and object storage, and also the audit log, billing, invoices, members and the list of client credentials. What the roles-less identity may actually read there is found out in the local check; `EOS_MCP_ENABLED_TOOLS` narrows the set if wanted.
-- **Keys in read-only answers.** Two of the 74, `eos_object_storage_user_get` and `eos_object_storage_user_list`, return eos cloud's object storage user unfiltered, and the SDK's model of it has `access_key` and `secret_key`. Only the reset call is known to fill `secret_key`. If get or list fill it too, everyone on the allow-list could read S3 keys that write to buckets, which would undo read-only. So `.env.example` leaves both tools out, and they stay out until eos cloud confirms that get and list never return the secret.
+- **Least privilege.** Credentials for one Realm with the smallest role that does the job, no login tools, no object storage user tools, no access to local files. The tool set covers compute and object storage, and also the audit log, billing, invoices, members, invitations, Client Credentials, Realms and organizations, with tools that change them; what the identity may actually do there follows its role. `EOS_MCP_ENABLED_TOOLS` narrows the set if wanted, and `EOS_MCP_READ_ONLY=1` turns it back into the read-only set.
+- **Keys in object storage user answers.** Two of the read-only tools, `eos_object_storage_user_get` and `eos_object_storage_user_list`, return eos cloud's object storage user unfiltered, and the SDK's model of it has `access_key` and `secret_key`. Only the reset call is known to fill `secret_key`. If get or list fill it too, everyone on the allow-list could read S3 keys that write to buckets, So `.env.example` leaves all six object storage user tools out (`eos_object_storage_user_*`; create and reset hand out keys by design), `scripts/preflight.sh` checks that, and they stay out until eos cloud confirms that get and list never return the secret.
 - **Secrets.** Only in `.env` on the server (or in sealed variables on Railway) and in a password manager. Not in the repository, not on the board, not in a URL. Both programs share one container, so each can read the other's environment.
-- **Text from others.** Tool output contains text that other people can write, such as resource names, descriptions and audit log entries. With a read-only tool set the worst case is misleading output, not a changed resource.
+- **Text from others steers the model.** Tool output contains text that other people can write: resource names, descriptions, audit log entries. Such text can try to make the model change, create or delete resources.
+- **Every person on the allow-list acts as the same identity.** eos cloud's audit log shows the Client Credentials, not the person.
+- **New VMs run what they are given.** `eos_compute_vm_create` takes cloud-init user data, so whoever may create a VM can also run commands on it when it first boots. `eos_compute_vm_exec` runs commands in a VM that exists, and `eos_compute_vm_push` writes files into it.
+- **A bad call costs money or breaks things.** Creating VMs, volumes or public IPs is billed. Deleting, powering off, detaching or changing a network interrupts what runs there, and a deleted resource or a restored snapshot cannot be undone.
+- **Approval per call.** Keep the allow-list to the people who would make these changes by hand anyway, and set the client to ask before every call that changes something. Every tool carries `readOnlyHint` and `destructiveHint`, so clients can tell the kinds apart. In Claude this is the connector's per-tool permission setting; in Claude Code, do not add these tools to the allowed tools.
 - **Ending access.** The allow-list is checked only at sign-in. Removing a username stops new sign-ins, but a session that exists keeps working: its access token for up to 24 hours, and through renewal for as long as it is used at least once every 30 days. So removing someone also needs this step: to end every session at once, delete `db`, `secret` and `private_key.pem` from the volume and restart. Deleting the Client Credentials in eos cloud cuts the endpoint's access whatever happens on the server.
 - **Expiry.** The Client Credentials expire on the date set when they are created. The runbook holds the date and the rotation steps.
 
@@ -168,7 +171,7 @@ Read in the documentation on 12 December 2026:
 Read in the source code on 12 December 2026 (`eoscloud-mcp` 0.21.1, `mcp-auth-proxy` 2.11.1):
 
 - `eoscloud-mcp` serves stdio only, starts without credentials, and takes the client-credentials flow when `EOS_CLIENT_ID` and `EOS_CLIENT_SECRET` are set.
-- Its tool filters: read-only mode keeps the 74 read-only tools and the login tools, and `EOS_MCP_DISABLED_TOOLS` removes login tools too.
+- Its tool filters: read-only mode keeps the 74 read-only tools and the login tools, and `EOS_MCP_DISABLED_TOOLS` removes login tools too. Without read-only mode it offers all 171.
 - Everything under "How the two programs work together", the proxy's paths and token lifetimes, the content of its data directory, and its behaviour with an empty GitHub allow-list.
 
 Run on 13 December 2026 without Docker, with the real binaries of both programs, the entrypoint and nginx 1.22.1 in front with a test certificate:
@@ -182,19 +185,23 @@ A second round of two reviews on the same day (code and scripts, documentation) 
 
 On 16 December 2026, Railway support was added and tried the same way, with the real binaries and a stand-in for Docker that runs them as uid 10001, or as root on a volume that belongs to root and already holds files: started as root, both programs ran as uid and gid 10001 without supplementary groups and with `no_new_privs`, the files on the volume went to uid 10001 while the target of a link on it kept its owner, the health check answered on `PORT`, and each Railway setting that would not work stopped the start with its own message. Two reviews on the same day (code and scripts, documentation) found that `railway.json` is deprecated, that the step as root could change owners outside the volume, and that some Railway settings got through; `railway.json` was dropped for dashboard settings, the step as root only touches a mounted volume at Railway's path, and the start-up checks were tried with 82 configurations, the risky ones with stand-ins for `find`, `chown` and `chmod`. With the drop to uid 10001, its group, its `exec`, `no_new_privs`, the `LISTEN` default or the walk over the volume's files taken out of the entrypoint, the smoke test failed.
 
-Built and run in CI since 19 December 2026, when the repository moved to GitHub (https://github.com/nezhar/eoscloud-mcp). GitHub Actions on Ubuntu 24.04 builds the image with Docker and with Podman 4.9.3, run rootless by the runner's own user, and `scripts/smoke.sh` passes with both through Docker Compose 2.38.2, 39 checks each: the tool lists (74 read-only, 96 in the write profile, 171 unrestricted, 72 after the settings in `.env`), the sign-in gate, the entrypoint's refusals of unsafe settings, the Compose files with their hardening options (read-only root filesystem, no capabilities, `no-new-privileges`) and, with Podman, the sysctl for ports 80 and 443, the setup behind nginx, and the start as root on a volume as on Railway. A container started with `podman run` answers `/healthz` as well. Before that, the work was done in a workspace without a Docker engine.
+Built and run in CI since 19 December 2026, when the repository moved to GitHub (https://github.com/nezhar/eoscloud-mcp). GitHub Actions on Ubuntu 24.04 builds the image with Docker and with Podman 4.9.3, run rootless by the runner's own user, and `scripts/smoke.sh` passes with both through Docker Compose 2.38.2, 39 checks each: the tool lists of the read-only setup of that time (74 read-only, 96 in the write profile, 171 unrestricted, 72 after the settings in `.env`), the sign-in gate, the entrypoint's refusals of unsafe settings, the Compose files with their hardening options (read-only root filesystem, no capabilities, `no-new-privileges`) and, with Podman, the sysctl for ports 80 and 443, the setup behind nginx, and the start as root on a volume as on Railway. A container started with `podman run` answers `/healthz` as well. Before that, the work was done in a workspace without a Docker engine.
+
+On 19 December 2026, the local endpoint was reached from a VibePod container on `vibepod-network` (`compose.vibepod.yaml`, still with the read-only tool set): registration, password sign-in, token, `initialize` (`eoscloud-mcp` 0.21.1), 72 read-only tools, and `eos_whoami` worked, with curl and with Claude Code as a connector. Every tool that needs a Realm (`eos_compute_vm_list`, `eos_realm_list`, `eos_organization_list`, `eos_compute_stats`) failed with `resolving realm from token: JWT token missing eos.realm claim`; `eos_whoami` does not ask eos cloud.
+
+The full tool set of the same day (162 tools with `.env.example`, `EOS_MCP_READ_ONLY=0`) has not been run yet: the number is worked out from the tool lists, and the smoke test checks it in CI.
 
 Still open; the local check and the deployment settle these:
 
-1. That a real sign-in from Claude and from Claude Code works against this pair.
-2. That credentials without roles can read what the tools list, and cannot change anything.
-3. That the automatic certificate works in this container setup.
-4. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
-5. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
+1. That a real sign-in from Claude on the web and from Claude Code against a deployed endpoint works.
+2. Why the token of the Client Credentials has no `eos.realm` claim, and how to get one (credentials created elsewhere than in the Realm's team section, or a realm setting of `eoscloud-mcp`).
+3. That credentials with the chosen role can do what the tools offer, and nothing beyond the role.
+4. That the automatic certificate works in this container setup.
+5. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
+6. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
 ## Later options
 
-- **Write access** on a second hostname, with its own credentials (specific roles such as Compute VM Manager), its own allow-list, the riskiest tools still removed, and clients set to ask before every call that changes something. Prepared as an optional, separate service: `compose.write.yaml` and [write-endpoint.md](write-endpoint.md).
 - **A separate eos identity per person.** `eoscloud-mcp` exports its tools as a Go package (`go.eoscloud.io/eoscloud-mcp/pkg/tools`), which a Go service can register on its own mcp-go server with a client built for each person. That removes the shared identity. Its design is in [per-user-login.md](per-user-login.md): it needs an OAuth client from eos cloud, whose login server publishes no discovery document today.
 - **Upstream.** Ask eos cloud for a built-in HTTP transport with each person's own token; no such request existed on 14 December 2026.
 - **A fixed token instead of OAuth.** A plain stdio-to-HTTP bridge with a bearer token works where Claude's dialog offers request headers. Anthropic's documentation describes those as a beta for a limited set of organizations, so this design does not depend on them.
@@ -207,8 +214,8 @@ Still open; the local check and the deployment settle these:
 | TLS | The proxy's own Let's Encrypt certificate; nginx in front where nginx already runs on the server |
 | Where it runs | Any VM that meets the requirements (an eos cloud VM is fine), with Docker or Podman, or Railway ([railway.md](railway.md)) |
 | Sign-in to the proxy | GitHub, with one allowed username |
-| Scope in eos cloud | One Realm, read-only |
-| Tool set | All read-only tools; narrowed after the local check if wanted |
+| Scope in eos cloud | One Realm, the smallest role that does the job |
+| Tool set | All tools but the login and object storage user tools (decided 19 December 2026); narrowed with `EOS_MCP_ENABLED_TOOLS` if wanted |
 | Repository name | `eoscloud-mcp-remote` |
 
 ## Sources

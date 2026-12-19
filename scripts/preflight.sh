@@ -111,7 +111,7 @@ fi
 
 # Docker Compose, also with Podman: podman compose runs it as its provider
 # against Podman's API socket. podman-compose understands the Compose files
-# from version 1.4 on (1.6 with compose.write.yaml), but not these scripts.
+# from version 1.4 on, but not these scripts.
 compose_version=
 case "$("$engine" compose version 2>/dev/null || true)" in
     *"Docker Compose version"*) compose_version=$("$engine" compose version --short 2>/dev/null || true) ;;
@@ -213,10 +213,6 @@ check_dollars() {
 
 check_dollars .env
 
-if grep -q '^[[:space:]]*COMPOSE_FILE=.*compose\.write\.yaml' .env && [ ! -f .env.write ]; then
-    fail ".env names compose.write.yaml, but .env.write is missing; cp .env.write.example .env.write && chmod 600 .env.write, then fill it in"
-fi
-
 # The merged configuration, as Compose will start it. It holds the secrets, so
 # it stays in $tmp and only jq reads it.
 if ! "$engine" compose config --format json >"$tmp/config.json" 2>/dev/null; then
@@ -238,7 +234,7 @@ check_identity() {
     url=$(env_value "$service" EXTERNAL_URL)
     checked_host=$(printf '%s' "$url" | sed -n 's#^https://\([^/:]*\)/*$#\1#p')
     case "$checked_host" in
-        '' | mcp.example.com | mcp-write.example.com)
+        '' | mcp.example.com)
             fail "$service: EXTERNAL_URL must be https://HOST with your host name, without a path or a port (it is '$url')"
             checked_host=
             ;;
@@ -277,10 +273,50 @@ check_identity mcp
 host=$checked_host
 external_url=$(env_value mcp EXTERNAL_URL)
 
-case "$(env_value mcp EOS_MCP_READ_ONLY | tr '[:upper:]' '[:lower:]')" in
-    1 | true | yes) pass "mcp: EOS_MCP_READ_ONLY is on" ;;
-    *) fail "mcp: EOS_MCP_READ_ONLY is not 1; the endpoint would offer tools that change resources" ;;
-esac
+# True when eoscloud-mcp would offer tool $1 with enabled list $2 and disabled
+# list $3: no pattern in $3 matches it, and $2 is empty or a pattern in it
+# matches. The entrypoint allows only names, * and ? in the lists, on which
+# shell patterns and Go's path.Match agree.
+tool_offered() {
+    set -f
+    old_ifs=$IFS
+    IFS=,
+    for pattern in $3; do
+        pattern=$(printf '%s' "$pattern" | tr -d ' \t')
+        # shellcheck disable=SC2254
+        case "$1" in $pattern) IFS=$old_ifs; set +f; return 1 ;; esac
+    done
+    found=1
+    if has_entry "$2"; then
+        found=
+        for pattern in $2; do
+            pattern=$(printf '%s' "$pattern" | tr -d ' \t')
+            # shellcheck disable=SC2254
+            case "$1" in $pattern) found=1 ;; esac
+        done
+    fi
+    IFS=$old_ifs
+    set +f
+    [ -n "$found" ]
+}
+
+# The object storage user tools can return S3 keys that can write to buckets
+# (docs/design.md, Security); the login tools are the entrypoint's check.
+enabled=$(env_value mcp EOS_MCP_ENABLED_TOOLS)
+disabled=$(env_value mcp EOS_MCP_DISABLED_TOOLS)
+let_through=
+for tool in eos_object_storage_user_create eos_object_storage_user_delete \
+    eos_object_storage_user_get eos_object_storage_user_list \
+    eos_object_storage_user_patch eos_object_storage_user_reset; do
+    if tool_offered "$tool" "$enabled" "$disabled"; then
+        let_through="$let_through $tool"
+    fi
+done
+if [ -n "$let_through" ]; then
+    fail "mcp: the tool lists let through$let_through; keep eos_object_storage_user_* in EOS_MCP_DISABLED_TOOLS as in .env.example"
+else
+    pass "mcp: the object storage user tools are off"
+fi
 
 # --- Ports and TLS ------------------------------------------------------------
 
@@ -420,85 +456,6 @@ else
     fi
 fi
 
-# --- Write endpoint -----------------------------------------------------------
-
-write_host=
-# True when eoscloud-mcp would offer tool $1 with enabled list $2 and disabled
-# list $3: no pattern in $3 matches it, and $2 is empty or a pattern in it
-# matches. The entrypoint allows only names, * and ? in the lists, on which
-# shell patterns and Go's path.Match agree.
-tool_offered() {
-    set -f
-    old_ifs=$IFS
-    IFS=,
-    for pattern in $3; do
-        pattern=$(printf '%s' "$pattern" | tr -d ' \t')
-        # shellcheck disable=SC2254
-        case "$1" in $pattern) IFS=$old_ifs; set +f; return 1 ;; esac
-    done
-    found=1
-    if has_entry "$2"; then
-        found=
-        for pattern in $2; do
-            pattern=$(printf '%s' "$pattern" | tr -d ' \t')
-            # shellcheck disable=SC2254
-            case "$1" in $pattern) found=1 ;; esac
-        done
-    fi
-    IFS=$old_ifs
-    set +f
-    [ -n "$found" ]
-}
-
-if jq -e '.services["mcp-write"]' "$tmp/config.json" >/dev/null; then
-    section "Write endpoint (compose.write.yaml)"
-
-    check_secret_file .env.write
-    check_dollars .env.write
-    check_identity mcp-write
-    write_host=$checked_host
-
-    if [ "$(env_value mcp NO_AUTO_TLS)" != true ]; then
-        fail "mcp-write: the write endpoint runs behind nginx only; COMPOSE_FILE must name compose.nginx.yaml as well"
-    fi
-    for key in EXTERNAL_URL GITHUB_CLIENT_ID EOS_CLIENT_ID; do
-        value=$(env_value mcp-write "$key")
-        if [ -n "$value" ] && [ "$value" = "$(env_value mcp "$key")" ]; then
-            fail "mcp-write: $key is the same as the read-only endpoint's; the write endpoint needs its own"
-        elif [ -n "$value" ]; then
-            pass "mcp-write: $key is its own"
-        fi
-    done
-    # The tools outside compute and buckets that change something, in
-    # eoscloud-mcp 0.21.1 (the login tools are the entrypoint's check). None of
-    # them may pass both lists, the way eoscloud-mcp applies them.
-    enabled=$(env_value mcp-write EOS_MCP_ENABLED_TOOLS)
-    disabled=$(env_value mcp-write EOS_MCP_DISABLED_TOOLS)
-    let_through=
-    for tool in eos_billing_account_create eos_billing_account_patch \
-        eos_client_credential_create eos_client_credential_delete eos_client_credential_patch \
-        eos_invitation_create eos_invitation_delete \
-        eos_member_create eos_member_delete eos_member_patch \
-        eos_object_storage_user_create eos_object_storage_user_delete \
-        eos_object_storage_user_patch eos_object_storage_user_reset \
-        eos_organization_create eos_organization_delete eos_organization_patch \
-        eos_organization_restore eos_organization_undelete \
-        eos_realm_cancel_restore eos_realm_create eos_realm_delete eos_realm_patch \
-        eos_realm_restore eos_realm_suspend; do
-        if tool_offered "$tool" "$enabled" "$disabled"; then
-            let_through="$let_through $tool"
-        fi
-    done
-    if ! has_entry "$enabled"; then
-        fail "mcp-write: EOS_MCP_ENABLED_TOOLS is empty, so it would offer every tool that changes resources, members and Client Credentials included; keep the list from .env.write.example"
-    elif [ -n "$let_through" ]; then
-        fail "mcp-write: the tool lists let through$let_through; keep the lists from .env.write.example"
-    else
-        pass "mcp-write: the tool lists keep members, Client Credentials, billing, Realms, organizations and object storage users out"
-    fi
-    check_behind_nginx mcp-write "$write_host" WRITE_LOCAL_PORT
-fi
-
 # --- DNS ----------------------------------------------------------------------
 
 section "DNS"
@@ -526,9 +483,6 @@ if [ -z "$host" ]; then
     info "skipped, because EXTERNAL_URL has no host name"
 else
     check_dns "$host"
-fi
-if [ -n "$write_host" ]; then
-    check_dns "$write_host"
 fi
 
 # --- SSH ----------------------------------------------------------------------

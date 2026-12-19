@@ -32,7 +32,7 @@ services:
       EXTERNAL_URL: http://localhost:${VIBEPOD_PORT:-8080}
       EOS_CLIENT_ID: ${EOS_CLIENT_ID:?export EOS_CLIENT_ID or set it in .env}
       EOS_CLIENT_SECRET: ${EOS_CLIENT_SECRET:?export EOS_CLIENT_SECRET or set it in .env}
-      EOS_MCP_READ_ONLY: ${EOS_MCP_READ_ONLY:-1}
+      EOS_MCP_READ_ONLY: ${EOS_MCP_READ_ONLY:-0}
       EOS_MCP_DISABLED_TOOLS: ${EOS_MCP_DISABLED_TOOLS:-eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*}
       EOS_MCP_MAX_RESPONSE_BYTES: ${EOS_MCP_MAX_RESPONSE_BYTES:-120000}
     networks:

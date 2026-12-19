@@ -4,7 +4,7 @@ Status: research of 14 December 2026, for the idea "Serve the tools over HTTP na
 
 ## Why
 
-On the endpoint as built, everyone who signs in acts as one shared service identity (Client Credentials). eos cloud's roles and audit log therefore cannot tell people apart, and the endpoint has to be read-only to be safe. With each person's own eos cloud login, their own roles would apply and the audit log would name them.
+On the endpoint as built, everyone who signs in acts as one shared service identity (Client Credentials). eos cloud's roles and audit log therefore cannot tell people apart: everyone on the allow-list gets the full role of the shared identity, and the audit log names only the credentials. With each person's own eos cloud login, their own roles would apply and the audit log would name them.
 
 ## What is known
 
@@ -61,7 +61,7 @@ Costs and risks:
 
 ### C. Interim: each person links their own Client Credentials
 
-Each person creates read-only, expiring Client Credentials and enters them once; the service keeps one MCP server per person. Works without anything from eos cloud, but it is not the person's login (the audit log shows the credentials), and the service stores secrets. Not recommended over the shared read-only identity unless several people need different Realms.
+Each person creates expiring Client Credentials with a role of their own and enters them once; the service keeps one MCP server per person. Works without anything from eos cloud, but it is not the person's login (the audit log shows the credentials), and the service stores secrets. Not recommended over the shared identity unless several people need different Realms.
 
 The device flow with `eoscloud-mcp`'s own public client would also work today without a redirect URL, but it would present a hosted service as eos cloud's own tool and invites device-code phishing. Only with eos cloud's written agreement.
 
