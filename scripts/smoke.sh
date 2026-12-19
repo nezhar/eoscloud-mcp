@@ -3,16 +3,25 @@
 #   1. eoscloud-mcp in the image offers only read-only tools (over stdio).
 #   2. The local stack refuses requests without a token and advertises its
 #      OAuth sign-in, and the tool settings in .env reach eoscloud-mcp.
-#   3. Unsafe settings stop the container from starting.
-#   4. With compose.nginx.yaml the endpoint serves plain HTTP on localhost and
-#      still hands out its https:// address.
+#   3. A complete configuration starts, and each unsafe setting stops the
+#      container from starting.
+#   4. With compose.nginx.yaml the endpoint serves plain HTTP on 127.0.0.1 only
+#      and still hands out its https:// address.
 # Needs a Docker engine with Compose 2.24 or newer, curl and jq. Uses port 8080
 # on localhost. Exits 0 only when every check passes.
+#
+# It reads no secret: its containers get the EOS_MCP_* lines of .env (or of
+# .env.example) and placeholder credentials. They run in a Compose project of
+# their own, from an image tag of their own, so a run on the server leaves the
+# endpoint there alone.
 set -eu
 
 cd "$(dirname "$0")/.."
 
-IMAGE=eoscloud-mcp-remote:local
+# A tag of its own, so that a run on the server never changes the image that the
+# next docker compose up there starts.
+IMAGE=eoscloud-mcp-remote:smoke
+PROJECT=eoscloud-mcp-remote-smoke
 BASE_URL=http://localhost:8080
 LOGIN_TOOLS=eos_login_start,eos_login_complete,eos_logout
 
@@ -38,7 +47,7 @@ section() {
 }
 
 compose() {
-    docker compose -f compose.yaml -f compose.local.yaml "$@"
+    docker compose -p "$PROJECT" -f compose.yaml -f compose.local.yaml -f "$tmp/compose.smoke.yaml" "$@"
 }
 
 # Waits up to 90 seconds for GET /healthz to return 200. Leaves the last status
@@ -58,10 +67,10 @@ wait_for_healthz() {
 
 cleanup() {
     if [ -n "$container" ]; then
-        docker rm -f "$container" >/dev/null 2>&1 || true
+        docker rm -fv "$container" >/dev/null 2>&1 || true
     fi
     if [ -n "$stack_up" ]; then
-        compose down >/dev/null 2>&1 || true
+        docker compose -p "$PROJECT" down >/dev/null 2>&1 || true
     fi
     rm -rf "$tmp"
 }
@@ -86,13 +95,24 @@ fi
 
 tmp=$(mktemp -d)
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [ ! -f .env ]; then
-    cp .env.example .env
-    printf 'smoke.sh: created .env from .env.example\n'
+# The containers' only settings: the endpoint's tool settings, and placeholders
+# for the credentials, which the start-up checks require and no check here
+# uses.
+settings=.env
+if [ ! -f "$settings" ]; then
+    settings=.env.example
 fi
+{
+    grep '^EOS_MCP_' "$settings" || true
+    printf '%s\n' EOS_CLIENT_ID=smoke-placeholder EOS_CLIENT_SECRET=smoke-placeholder
+} >"$tmp/smoke.env"
+printf '%s\n' 'services:' '  mcp:' "    image: $IMAGE" '    env_file: !override' "      - $tmp/smoke.env" \
+    >"$tmp/compose.smoke.yaml"
+printf 'smoke.sh: tool settings from %s\n' "$settings"
 
 section "Build"
 compose build --quiet mcp
@@ -204,7 +224,7 @@ else
     compose logs --no-color mcp >"$tmp/stack.log" 2>&1 || true
     m=$(sed -n 's/.*tools removed by .*(\([0-9][0-9]*\) remaining)[[:space:]]*$/\1/p' "$tmp/stack.log" | tail -n 1)
     if [ -n "$m" ] && [ "$m" -ge 1 ] && [ "$m" -le "$n" ]; then
-        pass "the log shows $m tools remaining, so the settings in .env reached eoscloud-mcp"
+        pass "the log shows $m tools remaining, so the settings in $settings reached eoscloud-mcp"
     else
         fail "the log has no line ending in '(M remaining)' with M between 1 and $n"
     fi
@@ -215,72 +235,110 @@ stack_up=
 
 # --- Part 3: the start-up checks -----------------------------------------------
 
-# Starts the image detached with the given docker run arguments and passes when
-# the container exits non-zero within 20 seconds.
-expect_refusal() {
-    description=$1
-    shift
+# Starts the image detached with the given docker run arguments. With
+# "refuse", passes when the container exits within 20 seconds with the
+# entrypoint's refusal; with "start", passes when it is still running after 10
+# seconds.
+start_case() {
+    expect=$1
+    description=$2
+    shift 2
     container=eoscloud-mcp-smoke-$$
-    docker rm -f "$container" >/dev/null 2>&1 || true
+    docker rm -fv "$container" >/dev/null 2>&1 || true
     docker run -d --name "$container" "$@" "$IMAGE" >/dev/null
 
+    limit=20
+    [ "$expect" = start ] && limit=10
     i=0
     status=
-    while [ "$i" -lt 20 ]; do
+    while [ "$i" -lt "$limit" ]; do
         status=$(docker inspect -f '{{.State.Status}}' "$container")
         case "$status" in exited | dead) break ;; esac
         sleep 1
         i=$((i + 1))
     done
+    status=$(docker inspect -f '{{.State.Status}}' "$container")
     exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
-    message=$(docker logs "$container" 2>&1 | tail -n 1)
-    docker rm -f "$container" >/dev/null 2>&1 || true
+    docker logs "$container" >"$tmp/case.log" 2>&1 || true
+    refusal=$(grep -m 1 'docker-entrypoint: refusing to start' "$tmp/case.log" || true)
+    docker rm -fv "$container" >/dev/null 2>&1 || true
     container=
 
-    case "$status" in
-        exited | dead)
-            if [ "$exit_code" -ne 0 ]; then
-                pass "$description: refused with exit status $exit_code ($message)"
+    case "$expect:$status" in
+        refuse:exited | refuse:dead)
+            if [ -n "$refusal" ] && [ "$exit_code" -ne 0 ]; then
+                pass "$description: $refusal"
             else
-                fail "$description: exited with status 0"
+                fail "$description: exited with status $exit_code, but not with the entrypoint's refusal: $(tail -n 1 "$tmp/case.log")"
             fi
             ;;
-        *)
-            fail "$description: still $status after 20 seconds"
+        refuse:*)
+            fail "$description: still $status after $limit seconds"
+            ;;
+        start:running)
+            pass "$description: still running after $limit seconds"
+            ;;
+        start:*)
+            fail "$description: $status with status $exit_code; its log ends with: $(tail -n 1 "$tmp/case.log")"
             ;;
     esac
 }
 
 section "Part 3: start-up checks"
 
-expect_refusal "no sign-in configured" \
-    -e EXTERNAL_URL=http://localhost:8080 -e EOS_MCP_READ_ONLY=1
-expect_refusal "GitHub sign-in without an allow-list" \
-    -e EXTERNAL_URL=http://localhost:8080 -e EOS_MCP_READ_ONLY=1 \
-    -e GITHUB_CLIENT_ID=x -e GITHUB_CLIENT_SECRET=y
-expect_refusal "read-only mode missing" \
-    -e EXTERNAL_URL=http://localhost:8080 -e PASSWORD=local-test
+# GOOD is a complete configuration that starts. Each refusal case adds exactly
+# one fault to it.
+GOOD="-e EXTERNAL_URL=https://mcp.example.com -e NO_AUTO_TLS=true -e GITHUB_CLIENT_ID=x
+ -e GITHUB_CLIENT_SECRET=y -e GITHUB_ALLOWED_USERS=someone -e EOS_CLIENT_ID=x -e EOS_CLIENT_SECRET=y
+ -e EOS_MCP_READ_ONLY=1 -e EOS_MCP_DISABLED_TOOLS=$LOGIN_TOOLS"
+
+# $GOOD is split into words on purpose.
+# shellcheck disable=SC2086
+{
+    start_case start "complete configuration" $GOOD
+    start_case refuse "no sign-in configured" $GOOD -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET=
+    start_case refuse "GitHub client ID without its secret" $GOOD -e GITHUB_CLIENT_SECRET=
+    start_case refuse "GitHub sign-in without an allow-list" $GOOD -e GITHUB_ALLOWED_USERS=
+    start_case refuse "read-only mode missing" $GOOD -e EOS_MCP_READ_ONLY=
+    start_case refuse "eos cloud credentials missing" $GOOD -e EOS_CLIENT_SECRET=
+    start_case refuse "login tools offered" $GOOD -e EOS_MCP_DISABLED_TOOLS=
+    start_case refuse "a tool pattern with [...]" $GOOD -e "EOS_MCP_DISABLED_TOOLS=eos_login_*,eos_log[!x]ut"
+    start_case refuse "short password on a public address" \
+        $GOOD -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET= -e PASSWORD=local-test
+    start_case refuse "short password on an HTTPS:// address" \
+        $GOOD -e EXTERNAL_URL=HTTPS://mcp.example.com -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET= -e PASSWORD=local-test
+}
 
 # --- Part 4: behind nginx -----------------------------------------------------
 
 # compose.nginx.yaml with an https:// address and without TLS_ACCEPT_TOS: the
-# proxy must order no certificate, serve plain HTTP on localhost, and build its
-# OAuth URLs from the https:// address that nginx serves. LOCAL_PORT in the
-# environment wins over a LOCAL_PORT in .env.
+# proxy must order no certificate, serve plain HTTP on 127.0.0.1 only, and
+# build its OAuth URLs from the https:// address that nginx serves. The address
+# and a placeholder GitHub sign-in come from an env file, as on the server, so
+# that a value set in compose.nginx.yaml would win over them and show up here.
+# LOCAL_PORT in the environment wins over a LOCAL_PORT in .env.
 section "Part 4: behind nginx"
 
 PUBLIC_URL=https://mcp.example.com
-cat >"$tmp/compose.test.yaml" <<EOF
-services:
-  mcp:
-    environment:
-      EXTERNAL_URL: $PUBLIC_URL
-      PASSWORD: local-test
-EOF
+{
+    cat "$tmp/smoke.env"
+    printf '%s\n' "EXTERNAL_URL=$PUBLIC_URL" GITHUB_CLIENT_ID=smoke-placeholder \
+        GITHUB_CLIENT_SECRET=smoke-placeholder GITHUB_ALLOWED_USERS=smoke-placeholder
+} >"$tmp/nginx.env"
+printf '%s\n' 'services:' '  mcp:' "    image: $IMAGE" '    env_file: !override' "      - $tmp/nginx.env" \
+    >"$tmp/compose.test.yaml"
 
 compose_nginx() {
-    LOCAL_PORT=8080 docker compose -f compose.yaml -f compose.nginx.yaml -f "$tmp/compose.test.yaml" "$@"
+    LOCAL_PORT=8080 docker compose -p "$PROJECT" -f compose.yaml -f compose.nginx.yaml -f "$tmp/compose.test.yaml" "$@"
 }
+
+if compose_nginx config --format json >"$tmp/nginx-config.json" 2>"$tmp/nginx-config.err" \
+    && jq -e '[.services.mcp.ports[] | "\(.host_ip // ""):\(.published):\(.target)"] == ["127.0.0.1:8080:80"]' \
+        "$tmp/nginx-config.json" >/dev/null; then
+    pass "compose.nginx.yaml publishes one port, on 127.0.0.1 only"
+else
+    fail "compose.nginx.yaml does not publish exactly 127.0.0.1:8080:80: $(jq -c '[.services.mcp.ports[]? | {host_ip, published, target}]' "$tmp/nginx-config.json" 2>/dev/null || cat "$tmp/nginx-config.err")"
+fi
 
 stack_up=1
 if ! compose_nginx up --detach; then

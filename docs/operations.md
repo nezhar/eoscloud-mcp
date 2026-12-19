@@ -10,7 +10,7 @@ The routine jobs for the hosted eoscloud MCP endpoint. `HOST` is the endpoint's 
   - `certs`: the Let's Encrypt certificate and its key;
   - `db`: the registered OAuth clients and their tokens;
   - `secret` and `private_key.pem`: the keys that sign cookies and tokens.
-- Behind nginx, `.env` sets `COMPOSE_FILE=compose.yaml:compose.nginx.yaml`, so every command below works unchanged. The certificate is then nginx's, renewed the way the server renews its other certificates; `certs` stays empty, and the endpoint listens on `127.0.0.1:8080` (or on `LOCAL_PORT` from `.env`).
+- Behind nginx, `.env` sets `COMPOSE_FILE=compose.yaml:compose.nginx.yaml`, so every command below works unchanged. The certificate is then nginx's, renewed the way the server renews its other certificates; the volume has no `certs`, and the endpoint listens on `127.0.0.1:8180` (or on `LOCAL_PORT` from `.env`).
 
 Run every command below in the checkout on the server unless a step says otherwise. After a change to `.env`, use `docker compose up -d`, which recreates the container with the new values; `docker compose restart` keeps the old ones.
 
@@ -27,8 +27,16 @@ The CI workflow builds the image and runs the smoke test every Monday as well. W
    curl -fsSL https://apt.eoscloud.io/eoscloud-mcp/dists/trixie/main/binary-amd64/Packages | grep '^Version:'
    ```
 
+   With a new `MCP_AUTH_PROXY_VERSION`, set `MCP_AUTH_PROXY_DIGEST` to the digest of the new tag, which this prints in its line `Digest:`:
+
+   ```
+   docker buildx imagetools inspect ghcr.io/sigbit/mcp-auth-proxy:NEW_VERSION
+   ```
+
+   If the build stops with "eos cloud's apt key changed", eos cloud has a new signing key. Check the new fingerprint against eos cloud's documentation or announcement before you change `EOSCLOUD_APT_KEY_FINGERPRINT`.
+
 3. Update the section "Versions" in `README.md`.
-4. Run the smoke test and compare the tool counts it prints with the last ones:
+4. On your own machine, run the smoke test and compare the tool counts it prints with the last ones:
 
    ```
    sh scripts/smoke.sh
@@ -92,7 +100,7 @@ These facts come from the source of `mcp-auth-proxy` 2.11.1 and of the OAuth lib
 To end every session at once, delete the token store and the signing keys and keep the certificate:
 
 ```
-docker compose down
+docker compose stop
 docker run --rm --entrypoint rm -v eoscloud-mcp-remote_proxy-data:/data eoscloud-mcp-remote:local \
   -rf /data/db /data/secret /data/private_key.pem
 docker compose up -d
@@ -102,24 +110,29 @@ Every client then has to connect and sign in again.
 
 ## 4. Back up
 
-The volume is small. This writes it to an archive in the current directory:
+The volume is small. This stops the endpoint for a moment, so that the token store is not written to while it is copied, and writes the archive to your home directory, outside the checkout:
 
 ```
+docker compose stop
 ( umask 077
   docker run --rm --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data:ro eoscloud-mcp-remote:local \
-    -czf - -C /data . > "proxy-data-$(date +%F).tar.gz" )
+    -czf - -C /data . > "$HOME/proxy-data-$(date +%F).tar.gz" )
+docker compose start
 ```
 
 The archive holds the OAuth tokens, the signing keys and the certificate's private key. Store it like a secret, never in the repository.
 
-To restore an archive:
+To restore an archive, on the same server or a new one with the checkout and `.env` in place:
 
 ```
+docker compose build
 docker compose down
 docker run --rm -i --entrypoint tar -v eoscloud-mcp-remote_proxy-data:/data eoscloud-mcp-remote:local \
-  -xzf - -C /data < proxy-data-YYYY-MM-DD.tar.gz
+  -xzf - -C /data < "$HOME/proxy-data-YYYY-MM-DD.tar.gz"
 docker compose up -d
 ```
+
+`docker compose build` comes first, because the restore runs in the image. `docker run` creates the volume if it does not exist yet; Compose then warns that the volume "already exists but was not created by Docker Compose", which is harmless.
 
 Without a backup, a lost volume means that every client signs in again and the proxy orders a new certificate. Let's Encrypt limits how often the same certificate is issued, so do not throw the volume away casually.
 
@@ -140,13 +153,30 @@ The lines of `eoscloud-mcp` itself start with `eoscloud-mcp:`. The logs rotate a
 
 On the eos cloud side, the audit log labels actions taken with Client Credentials, so calls can be traced there too, in the console or with the tool `eos_auditlog_list`.
 
-## 6. Turn it off quickly
+## 6. Someone unexpected signed in, or a secret leaked
 
-```
-docker compose down
-```
+Work through every step. Starting the endpoint again before step 4 lets everyone who was signed in back in, because sessions survive a restart.
 
-stops the endpoint; the volume stays. To cut the endpoint's access to eos cloud even if the server itself is compromised, delete the Client Credentials `mcp-remote-readonly` in the eos cloud console (Realm settings, team section). If the GitHub client secret may have leaked as well, generate a new one for the OAuth app on GitHub and delete the old one.
+1. Save the log, then stop the endpoint. `stop` keeps the containers, so their logs stay too, and the volume:
+
+   ```
+   ( umask 077; docker compose logs --no-log-prefix mcp > "$HOME/incident-$(date +%F).log" )
+   docker compose stop
+   ```
+
+2. Cut the access to eos cloud whatever else is wrong: delete the Client Credentials `mcp-remote-readonly` in the eos cloud console (Realm settings, team section).
+3. Find out what happened: who signed in, from the saved log, and what was called in eos cloud, from the audit log in the console. Look at the time before the incident too. The query of section 5, on the saved log:
+
+   ```
+   grep '^{' "$HOME/incident-YYYY-MM-DD.log" | jq -c 'select(.subject) | {time, subject, method, path, status}'
+   ```
+
+   The log goes back at most 50 MB (section 5). Behind nginx, its access log has the addresses.
+4. End every session: delete `db`, `secret` and `private_key.pem` from the volume as in section 3. Run only the `docker run ... rm` line there; the endpoint is stopped already.
+5. Fix the cause: remove the person from `GITHUB_ALLOWED_USERS` (section 3), and rotate every secret that may have leaked: the GitHub client secret (section 9) and the eos cloud Client Credentials (section 2, step 1).
+6. Put the new Client Credentials into `.env`, then `docker compose up -d`, and check with `eos_whoami` and `eos_compute_vm_list` as in section 2.
+
+To take the endpoint off the internet without investigating, step 1 is enough. Behind nginx, also remove or disable the server block for `HOST` and reload nginx, so that nothing answers at `https://HOST`.
 
 ## 7. When Claude cannot connect
 
@@ -158,7 +188,7 @@ sh scripts/check-endpoint.sh https://HOST
 
 It needs `curl` and `jq`, signs in nowhere and changes nothing. What its failures mean:
 
-- `GET /healthz` gets no answer or the certificate is not trusted: check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`. Behind nginx, `curl -s http://127.0.0.1:8080/healthz` on the server tells the two apart: if it answers, look at nginx (`nginx -t`, its error log). If `docker compose up` failed because ports 80 and 443 are taken, `COMPOSE_FILE` is missing from `.env`.
+- `GET /healthz` gets no answer or the certificate is not trusted: check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`. Behind nginx, `curl -s http://127.0.0.1:8180/healthz` on the server (or the port in `LOCAL_PORT`) tells the two apart: if it answers, look at nginx (`nginx -t`, its error log). If `docker compose up` failed because ports 80 and 443 are taken, `COMPOSE_FILE` is missing from `.env`.
 - `GET /healthz` returns 502: nginx answers, but the container does not; see `docker compose ps` and `docker compose logs mcp`.
 - The certificate expires within 14 days: see "Certificates" below.
 - `POST /mcp` does not answer `401`, or its `WWW-Authenticate` header has no `resource_metadata=`: the request does not reach the proxy, or something in front of it rewrites the answer.
@@ -172,3 +202,19 @@ A connector's sign-in settings cannot be changed after it was added: remove it i
 
 - With the proxy's own certificate, the proxy renews it by itself 30 days before it expires, as long as ports 80 and 443 are reachable from the internet. The renewed certificate goes into `certs` in the volume. If the check fails, look for the failed order in `docker compose logs mcp`.
 - Behind nginx, the certificate is nginx's, and certbot (or whatever got it) renews it. `certbot renew --dry-run` tests the renewal without changing anything.
+
+## 9. Rotate the GitHub client secret
+
+GitHub lets an OAuth app have more than one client secret at a time, so the endpoint keeps working while you switch.
+
+1. On GitHub: Settings, Developer settings, OAuth Apps, the app of this endpoint. Choose **Generate a new client secret** and copy it into the password manager.
+2. On the server, put it into `GITHUB_CLIENT_SECRET` in `.env`, then:
+
+   ```
+   docker compose up -d
+   ```
+
+3. Test it with a fresh sign-in: in a private browser window, open `https://HOST/.auth/login` and sign in with a GitHub account on the allow-list; any other account ends on the page "Access Denied". With a working secret the browser ends on `https://HOST/` showing `{"error":"Unauthorized"}`, which is expected there, because a browser holds no token for the endpoint. A wrong secret ends on the page "Authentication failed"; then check `.env` before you go on.
+4. On GitHub, delete the old client secret.
+
+Sessions that exist keep working throughout: they hold the proxy's tokens, not GitHub's.

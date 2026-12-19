@@ -16,7 +16,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
 | `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
 | `docs/operations.md` | Runbook |
-| `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
+| `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on pushes to `main`, on pull requests and once a week |
 
 ## Rules
 
@@ -35,4 +35,6 @@ sh scripts/smoke.sh
 shellcheck docker-entrypoint.sh scripts/*.sh
 ```
 
-CI (`.github/workflows/ci.yaml`) runs the last two on every push, on pull requests and once a week. Keep the workflow's steps in line with these commands.
+The local run needs `EOS_CLIENT_ID` and `EOS_CLIENT_SECRET` in `.env`, or the image refuses to start. Placeholders are enough for the sign-in checks; real calls need the read-only Client Credentials.
+
+CI (`.github/workflows/ci.yaml`) runs the last two on pushes to `main`, on pull requests and once a week. Keep the workflow's steps in line with these commands.

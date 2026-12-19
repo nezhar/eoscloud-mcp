@@ -9,8 +9,10 @@
 services:
   mcp:
     ports: !override
-      # LOCAL_PORT in .env changes the port, for example when 8080 is taken.
-      - "127.0.0.1:${LOCAL_PORT:-8080}:80"
+      # LOCAL_PORT in .env changes the port, for example when 8180 is taken.
+      # Not 8080: that is the port of a local run (compose.local.yaml), which
+      # has a known password and must never be what nginx forwards to.
+      - "127.0.0.1:${LOCAL_PORT:-8180}:80"
     environment:
       # No Let's Encrypt certificate and no listener on 443: nginx does TLS.
       NO_AUTO_TLS: "true"

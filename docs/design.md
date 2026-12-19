@@ -1,6 +1,6 @@
 # Design: hosted eoscloud MCP endpoint
 
-Status: draft of 12 December 2026. The design was checked against the documentation and the source code of both programs. Nothing has been built or run in Docker yet. The section "Checked and not yet checked" says what rests on what.
+Status: draft of 12 December 2026, updated on 14 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Nothing has been built or run in Docker yet. The section "Checked and not yet checked" says what rests on what.
 
 ## Goal
 
@@ -59,7 +59,17 @@ Read in the source of `mcp-auth-proxy` 2.11.1:
 
 ### Start-up checks
 
-The image refuses to start when no sign-in is configured, when GitHub sign-in is configured without an allow-list, when Google or OIDC sign-in is configured (their allow-lists are unchecked), or when `EOS_MCP_READ_ONLY` is not set. The second check matters most: with a GitHub app and an empty allow-list, `mcp-auth-proxy` lets every GitHub account in.
+The image refuses to start when:
+
+- no sign-in is configured, or only one of the GitHub client ID and secret;
+- GitHub sign-in is configured without an allow-list. This check matters most: with a GitHub app and an empty allow-list, `mcp-auth-proxy` lets every GitHub account in;
+- Google or OIDC sign-in is configured (their allow-lists are unchecked);
+- `EOS_MCP_READ_ONLY` is not `1`, `true` or `yes`, unless `ALLOW_WRITE_TOOLS=1` says that tools which change resources are wanted;
+- the eos cloud Client Credentials are missing;
+- a tool list holds anything besides names, `*` and `?`, which the next check could not read the way `eoscloud-mcp` does;
+- a login tool would be offered, which would let anyone who signs in attach another eos cloud identity;
+- a password shorter than 20 characters is set for any address but `http://localhost` or `http://127.0.0.1`;
+- it is given arguments, which would bypass these checks.
 
 ### Configuration of the proxy
 
@@ -81,7 +91,7 @@ Every flag of `mcp-auth-proxy` has an environment variable, and a flag wins over
 | --- | --- | --- |
 | `EOS_CLIENT_ID`, `EOS_CLIENT_SECRET` | Client Credentials of the service identity | Turns on the client-credentials flow. These tokens are kept in memory only |
 | `EOS_MCP_READ_ONLY` | `1` | Removes every tool that is not read-only. In 0.21.1 that leaves 74 of 171 tools, plus three login tools |
-| `EOS_MCP_DISABLED_TOOLS` | `eos_login_start,eos_login_complete,eos_logout` | Removes the three login tools as well. With client credentials they do nothing useful, and a shared endpoint should not offer them |
+| `EOS_MCP_DISABLED_TOOLS` | `eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*` | Removes the three login tools as well. With client credentials they do nothing useful, and a shared endpoint must not offer them; the image refuses to start if one would be offered. Also removes the two read-only object storage user tools (see Security), which leaves 72 tools |
 | `EOS_MCP_ENABLED_TOOLS` | unset | Optional. Keeps only matching tools, for example `eos_compute_*,eos_object_storage_*,eos_whoami,eos_search` |
 | `EOS_MCP_MAX_RESPONSE_BYTES` | `120000` | The default is 262144 (256 KiB). Claude's hosted apps accept about 150,000 characters per tool result |
 | `EOS_MCP_ALLOW_LOCAL_FILES` | unset | Keeps `eos_compute_vm_push` from reading files on the server |
@@ -108,6 +118,7 @@ The second identity is shared: whoever passes the first sign-in sees what the se
 - **The allow-list.** An empty `GITHUB_ALLOWED_USERS` means everyone. The start-up check and the acceptance check with a foreign GitHub account guard against that.
 - **Least privilege.** Credentials for one Realm without roles, a read-only tool set, no login tools, no access to local files.
 - **What "read-only" includes.** The 74 read-only tools cover compute and object storage, and also the audit log, billing, invoices, members and the list of client credentials. What the roles-less identity may actually read there is found out in the local check; `EOS_MCP_ENABLED_TOOLS` narrows the set if wanted.
+- **Keys in read-only answers.** Two of the 74, `eos_object_storage_user_get` and `eos_object_storage_user_list`, return eos cloud's object storage user unfiltered, and the SDK's model of it has `access_key` and `secret_key`. Only the reset call is known to fill `secret_key`. If get or list fill it too, everyone on the allow-list could read S3 keys that write to buckets, which would undo read-only. So `.env.example` leaves both tools out, and they stay out until eos cloud confirms that get and list never return the secret.
 - **Secrets.** Only in `.env` on the server and in a password manager. Not in the repository, not on the board, not in a URL. Both programs share one container, so each can read the other's environment.
 - **Text from others.** Tool output contains text that other people can write, such as resource names, descriptions and audit log entries. With a read-only tool set the worst case is misleading output, not a changed resource.
 - **Ending access.** The allow-list is checked only at sign-in. Removing a username stops new sign-ins, but a session that exists keeps working: its access token for up to 24 hours, and through renewal for as long as it is used at least once every 30 days. So removing someone also needs this step: to end every session at once, delete `db`, `secret` and `private_key.pem` from the volume and restart. Deleting the Client Credentials in eos cloud cuts the endpoint's access whatever happens on the server.
@@ -138,15 +149,19 @@ Run on 13 December 2026 without Docker, with the real binaries of both programs,
 - Compose merges `compose.nginx.yaml` into a single port on 127.0.0.1 and `NO_AUTO_TLS=true`, also when `.env` names the file in `COMPOSE_FILE`.
 - Through nginx, a client registered itself, signed in with the password, approved the consent page and got a token, then listed the 74 read-only tools and called one. An event stream (`GET /mcp`) stayed open.
 
+Reviewed on 14 December 2026 by three independent reviews (image and Compose, tests and CI, documentation), each against the source of both programs and with the real binaries. Their findings were fixed: the start-up checks above were tightened and tried with 17 configurations, a local run and the smoke test got Compose projects of their own, the endpoint behind nginx moved to port 8180, the proxy image is pinned to its digest and the apt key to its fingerprint, and the runbook's incident, backup and rotation steps were completed.
+
+A second round of two reviews on the same day (code and scripts, documentation) found that the smoke test's reference configuration could not start, so its refusal cases passed for the wrong reason; the smoke test now checks that the reference starts and that each refusal is the entrypoint's. The tool lists are limited to names, `*` and `?`, where shell and Go patterns agree; the short-password rule covers every address but localhost; the incident steps keep the logs; and the object storage user tools are left out (see Security). The start-up checks were tried with 30 configurations.
+
 Not built as an image and not run in a container by anyone yet. The smoke test, the local check and the deployment settle these:
 
-1. That the image builds from the notes in the image task.
+1. That the image builds (`docker build`, and in CI).
 2. That a real sign-in from Claude and from Claude Code works against this pair.
 3. That credentials without roles can read what the tools list, and cannot change anything.
 4. That the automatic certificate works in this container setup.
 5. That the container runs with the hardening options of the Compose file.
 
-Why nothing was run: the design was written in a workspace without a Docker engine and without access to Go's module downloads.
+Why nothing ran in Docker: the work was done in a workspace without a Docker engine. The first build is the smoke test on a machine with Docker, or the CI run once the repository is on GitHub.
 
 ## Later options
 
