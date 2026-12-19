@@ -153,18 +153,22 @@ stops the endpoint; the volume stays. To cut the endpoint's access to eos cloud 
 "Couldn't reach the MCP server" usually means that Claude did not find the sign-in. Check from your own machine:
 
 ```
-curl -s https://HOST/healthz
-curl -s -D - -o /dev/null -X POST https://HOST/mcp \
-  -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
-curl -s https://HOST/.well-known/oauth-protected-resource
-curl -s https://HOST/.well-known/oauth-authorization-server
+sh scripts/check-endpoint.sh https://HOST
 ```
 
-These are the checks of Part 2 of `scripts/smoke.sh`, against the public URL:
+It needs `curl` and `jq`, signs in nowhere and changes nothing. What its failures mean:
 
-- `/healthz` prints `{"status":"ok"}` without `-k`. If not, check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`. Behind nginx, `curl -s http://127.0.0.1:8080/healthz` on the server tells the two apart: if it answers, look at nginx (`nginx -t`, its error log). If `docker compose up` failed because ports 80 and 443 are taken, `COMPOSE_FILE` is missing from `.env`.
-- `POST /mcp` answers `401`, and its `WWW-Authenticate` header contains `resource_metadata=`.
-- The first `/.well-known/` document lists `authorization_servers`; the second has a `registration_endpoint` and `S256` in `code_challenge_methods_supported`. Every URL in them starts with `https://HOST`; if not, `EXTERNAL_URL` in `.env` is wrong.
+- `GET /healthz` gets no answer or the certificate is not trusted: check the DNS record, the open ports 80 and 443, and the certificate in `docker compose logs mcp`. Behind nginx, `curl -s http://127.0.0.1:8080/healthz` on the server tells the two apart: if it answers, look at nginx (`nginx -t`, its error log). If `docker compose up` failed because ports 80 and 443 are taken, `COMPOSE_FILE` is missing from `.env`.
+- `GET /healthz` returns 502: nginx answers, but the container does not; see `docker compose ps` and `docker compose logs mcp`.
+- The certificate expires within 14 days: see "Certificates" below.
+- `POST /mcp` does not answer `401`, or its `WWW-Authenticate` header has no `resource_metadata=`: the request does not reach the proxy, or something in front of it rewrites the answer.
+- A URL in the metadata does not start with `https://HOST`: `EXTERNAL_URL` in `.env` is wrong.
 
 A connector's sign-in settings cannot be changed after it was added: remove it in Claude and add it again. Anthropic's troubleshooting page is https://claude.com/docs/connectors/building/troubleshooting.
+
+## 8. Certificates
+
+`sh scripts/check-endpoint.sh https://HOST` fails once the certificate expires within 14 days. Normally it is renewed long before that:
+
+- With the proxy's own certificate, the proxy renews it by itself 30 days before it expires, as long as ports 80 and 443 are reachable from the internet. The renewed certificate goes into `certs` in the volume. If the check fails, look for the failed order in `docker compose logs mcp`.
+- Behind nginx, the certificate is nginx's, and certbot (or whatever got it) renews it. `certbot renew --dry-run` tests the renewal without changing anything.

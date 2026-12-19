@@ -1,0 +1,310 @@
+#!/bin/sh
+# Checks the server and .env before the first deploy, on the server, in the
+# repository's directory:
+#   sh scripts/preflight.sh
+# It reads the configuration the way Docker Compose will (docker compose
+# config), so COMPOSE_FILE and LOCAL_PORT in .env count. It prints no secret:
+# for the keys and secrets it only says whether they are set. Run it as root
+# to include the SSH and nginx checks. Exits 0 only when every check passes.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+failures=0
+
+pass() {
+    printf 'ok    %s\n' "$*"
+}
+
+fail() {
+    printf 'FAIL  %s\n' "$*"
+    failures=$((failures + 1))
+}
+
+info() {
+    printf 'info  %s\n' "$*"
+}
+
+section() {
+    printf '\n== %s\n' "$*"
+}
+
+# True when a list has an entry, that is something besides commas and spaces.
+has_entry() {
+    [ -n "$(printf '%s' "$1" | tr -d ', \t\r\n')" ]
+}
+
+# True when version $1 (x.y.z, with an optional leading v) is at least $2.
+version_at_least() {
+    [ "$(printf '%s\n%s\n' "${1#v}" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]
+}
+
+# True when something on this machine listens on TCP port $1.
+listening() {
+    [ -n "$(ss -Hltn "( sport = :$1 )" 2>/dev/null)" ]
+}
+
+for tool in docker jq; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'preflight.sh: %s is required\n' "$tool" >&2
+        exit 2
+    fi
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- Docker -------------------------------------------------------------------
+
+section "Docker"
+
+compose_version=$(docker compose version --short 2>/dev/null || true)
+if [ -z "$compose_version" ]; then
+    fail "docker compose does not work; install Docker Engine with the Compose plugin"
+elif version_at_least "$compose_version" 2.24.0; then
+    pass "Docker Compose $compose_version (2.24 or newer)"
+else
+    fail "Docker Compose $compose_version is older than 2.24, which the Compose files need for !override"
+fi
+
+if docker info >/dev/null 2>&1; then
+    pass "the Docker engine answers"
+else
+    fail "the Docker engine does not answer to this user (is it running, and is the user in the docker group?)"
+fi
+
+# --- .env ---------------------------------------------------------------------
+
+section ".env"
+
+if [ ! -f .env ]; then
+    fail ".env is missing; cp .env.example .env && chmod 600 .env, then fill it in"
+    printf '\npreflight.sh: stopped, because the remaining checks read .env\n'
+    exit 1
+fi
+
+# Checks that a file with secrets is readable by its owner only and stays out
+# of git.
+check_secret_file() {
+    mode=$(stat -c %a "$1" 2>/dev/null || true)
+    if [ "$mode" = 600 ] || [ "$mode" = 400 ]; then
+        pass "$1 has mode $mode"
+    else
+        fail "$1 has mode ${mode:-unknown}; chmod 600 $1"
+    fi
+    if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
+        if git ls-files --error-unmatch "$1" >/dev/null 2>&1; then
+            fail "$1 is tracked by git; git rm --cached $1, and rotate every secret in it"
+        elif git check-ignore -q "$1"; then
+            pass "$1 is ignored by git"
+        else
+            fail "$1 is not ignored by git; .gitignore must list it"
+        fi
+    fi
+}
+
+check_secret_file .env
+
+# The merged configuration, as Compose will start it. It holds the secrets, so
+# it stays in $tmp and only jq reads it.
+if ! docker compose config --format json >"$tmp/config.json" 2>/dev/null; then
+    # Compose's message can quote a line of .env, so it is not shown here.
+    fail "docker compose config failed; run docker compose config --quiet to see why"
+    printf '\npreflight.sh: stopped, because the remaining checks need the configuration\n'
+    exit 1
+fi
+
+# Prints the value of a variable in a service's environment; empty if unset.
+env_value() {
+    jq -r --arg s "$1" --arg k "$2" '.services[$s].environment[$k] // ""' "$tmp/config.json"
+}
+
+# Checks the public address, the sign-in and the eos cloud identity of a
+# service. Leaves the host name of its EXTERNAL_URL in checked_host.
+check_identity() {
+    service=$1
+    url=$(env_value "$service" EXTERNAL_URL)
+    checked_host=$(printf '%s' "$url" | sed -n 's#^https://\([^/:]*\)/*$#\1#p')
+    case "$checked_host" in
+        '' | mcp.example.com | mcp-write.example.com)
+            fail "$service: EXTERNAL_URL must be https://HOST with your host name, without a path or a port (it is '$url')"
+            checked_host=
+            ;;
+        *) pass "$service: EXTERNAL_URL is $url" ;;
+    esac
+
+    for key in GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET EOS_CLIENT_ID EOS_CLIENT_SECRET; do
+        if [ -n "$(env_value "$service" "$key")" ]; then
+            pass "$service: $key is set"
+        else
+            fail "$service: $key is empty"
+        fi
+    done
+
+    # The entrypoint accepts either allow-list, as the proxy does.
+    allowed=$(env_value "$service" GITHUB_ALLOWED_USERS)
+    allowed_orgs=$(env_value "$service" GITHUB_ALLOWED_ORGS)
+    if has_entry "$allowed"; then
+        pass "$service: GITHUB_ALLOWED_USERS is $allowed"
+    fi
+    if has_entry "$allowed_orgs"; then
+        pass "$service: GITHUB_ALLOWED_ORGS is $allowed_orgs"
+    fi
+    if ! has_entry "$allowed" && ! has_entry "$allowed_orgs"; then
+        fail "$service: GITHUB_ALLOWED_USERS and GITHUB_ALLOWED_ORGS are both empty; the image refuses to start without one of them"
+    fi
+
+    if [ -n "$(env_value "$service" PASSWORD)" ] || [ -n "$(env_value "$service" PASSWORD_HASH)" ]; then
+        fail "$service: PASSWORD or PASSWORD_HASH is set; on the server, sign-in goes through GitHub only"
+    else
+        pass "$service: no password sign-in"
+    fi
+}
+
+check_identity mcp
+host=$checked_host
+external_url=$(env_value mcp EXTERNAL_URL)
+
+case "$(env_value mcp EOS_MCP_READ_ONLY | tr '[:upper:]' '[:lower:]')" in
+    1 | true | yes) pass "mcp: EOS_MCP_READ_ONLY is on" ;;
+    *) fail "mcp: EOS_MCP_READ_ONLY is not 1; the endpoint would offer tools that change resources" ;;
+esac
+
+# --- Ports and TLS ------------------------------------------------------------
+
+section "Ports and TLS"
+
+if ! command -v ss >/dev/null 2>&1; then
+    info "ss is missing, so the ports were not checked"
+fi
+
+# Checks a service that nginx forwards to: its port on 127.0.0.1 and, as root,
+# nginx's server block for its host name. $2 is the host name, $3 the setting
+# in .env that changes the port.
+check_behind_nginx() {
+    service=$1
+    name=$2
+    port_setting=$3
+    local_port=$(jq -r --arg s "$service" '[.services[$s].ports[]? | select(.target == 80) | .published][0] // ""' "$tmp/config.json")
+    bound=$(jq -r --arg s "$service" '[.services[$s].ports[]? | select(.target == 80) | .host_ip // ""][0] // ""' "$tmp/config.json")
+    info "$service: behind nginx, listening on ${bound:-every address}:$local_port"
+    if [ "$bound" != 127.0.0.1 ]; then
+        fail "$service: its port is bound to '${bound:-every address}', not to 127.0.0.1"
+    fi
+
+    if [ -n "$(docker compose ps --quiet --status running "$service" 2>/dev/null || true)" ]; then
+        info "$service is running already, so its port counts as taken by it"
+    elif command -v ss >/dev/null 2>&1; then
+        if listening "$local_port"; then
+            fail "$service: port $local_port is taken; set $port_setting in .env to a free port, and use it in nginx's proxy_pass"
+        else
+            pass "$service: port $local_port is free"
+        fi
+    fi
+
+    if [ "$(id -u)" = 0 ] && command -v nginx >/dev/null 2>&1 && [ -n "$name" ]; then
+        if [ ! -f "$tmp/nginx.conf" ]; then
+            nginx -T >"$tmp/nginx.conf" 2>/dev/null || true
+        fi
+        name_re=$(printf '%s' "$name" | sed 's/\./\\./g')
+        if grep -Eq "server_name[^;]*[[:space:]]${name_re}[[:space:];]" "$tmp/nginx.conf"; then
+            pass "$service: nginx has a server block for $name"
+            if grep -Eq "proxy_pass[[:space:]]+http://127\.0\.0\.1:${local_port}[[:space:];/]" "$tmp/nginx.conf"; then
+                pass "$service: nginx forwards to 127.0.0.1:$local_port"
+            else
+                fail "$service: no proxy_pass to http://127.0.0.1:$local_port in nginx's configuration"
+            fi
+        else
+            info "$service: nginx has no server block for $name yet; nginx.conf.example has one"
+        fi
+    fi
+}
+
+if [ "$(env_value mcp NO_AUTO_TLS)" = true ]; then
+    if [ -n "$(env_value mcp TLS_ACCEPT_TOS)" ]; then
+        info "TLS_ACCEPT_TOS is set but has no effect behind nginx"
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        for p in 80 443; do
+            if listening "$p"; then
+                pass "something listens on port $p (nginx, presumably)"
+            else
+                fail "nothing listens on port $p; behind nginx, nginx must serve 80 and 443"
+            fi
+        done
+    fi
+    check_behind_nginx mcp "$host" LOCAL_PORT
+else
+    case "$(env_value mcp TLS_ACCEPT_TOS | tr '[:upper:]' '[:lower:]')" in
+        1 | true) pass "TLS_ACCEPT_TOS is set, so the proxy may order its certificate" ;;
+        *) fail "TLS_ACCEPT_TOS is not set; the proxy does not start without it (or set COMPOSE_FILE for nginx)" ;;
+    esac
+    if [ -n "$(docker compose ps --quiet --status running mcp 2>/dev/null || true)" ]; then
+        info "the endpoint is running already, so ports 80 and 443 count as taken by it"
+    elif command -v ss >/dev/null 2>&1; then
+        for p in 80 443; do
+            if listening "$p"; then
+                fail "port $p is taken; if nginx serves it, use compose.nginx.yaml (see \"Behind nginx\" in README.md)"
+            else
+                pass "port $p is free"
+            fi
+        done
+    fi
+fi
+
+# --- DNS ----------------------------------------------------------------------
+
+section "DNS"
+
+if [ -z "$host" ]; then
+    info "skipped, because EXTERNAL_URL has no host name"
+else
+    addresses=$(getent ahostsv4 "$host" 2>/dev/null | awk '{ print $1 }' | sort -u)
+    if [ -z "$addresses" ]; then
+        fail "$host has no IPv4 address in DNS; add an A record for this server"
+    else
+        local_addresses=$(hostname -I 2>/dev/null || true)
+        for a in $addresses; do
+            case " $local_addresses " in
+                *" $a "*) pass "$host resolves to $a, an address of this server" ;;
+                *) info "$host resolves to $a, which is not an address of this server; fine if a public IP is forwarded here, otherwise fix the A record" ;;
+            esac
+        done
+    fi
+    if [ -n "$(getent ahostsv6 "$host" 2>/dev/null | awk '$1 !~ /^::ffff:/ { print $1 }')" ]; then
+        info "$host has an AAAA record; ports 80 and 443 must work over IPv6 too, or remove the record"
+    fi
+fi
+
+# --- SSH ----------------------------------------------------------------------
+
+section "SSH"
+
+if [ "$(id -u)" = 0 ] && command -v sshd >/dev/null 2>&1; then
+    sshd -T >"$tmp/sshd.conf" 2>/dev/null || true
+    if grep -qx 'passwordauthentication no' "$tmp/sshd.conf" \
+        && grep -qx 'kbdinteractiveauthentication no' "$tmp/sshd.conf"; then
+        pass "SSH accepts keys only"
+    elif [ -s "$tmp/sshd.conf" ]; then
+        fail "SSH accepts passwords; set PasswordAuthentication no and KbdInteractiveAuthentication no"
+    else
+        info "sshd -T printed nothing, so SSH was not checked"
+    fi
+elif [ "$(id -u)" = 0 ]; then
+    info "sshd is not installed here, so SSH was not checked"
+else
+    info "run as root to check that SSH accepts keys only"
+fi
+
+# --- Result -------------------------------------------------------------------
+
+printf '\n'
+info "after docker compose up, run sh scripts/check-endpoint.sh $external_url from another machine"
+if [ "$failures" -eq 0 ]; then
+    printf 'preflight.sh: all checks passed\n'
+else
+    printf 'preflight.sh: %s check(s) failed\n' "$failures"
+    exit 1
+fi

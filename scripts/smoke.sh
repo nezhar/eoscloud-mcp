@@ -194,6 +194,13 @@ else
         fail "/.well-known/oauth-authorization-server returned $code without registration_endpoint or S256"
     fi
 
+    if sh scripts/check-endpoint.sh "$BASE_URL" >"$tmp/check-endpoint.out" 2>&1; then
+        pass "scripts/check-endpoint.sh passes against the local stack"
+    else
+        fail "scripts/check-endpoint.sh failed against the local stack:"
+        sed 's/^/      /' "$tmp/check-endpoint.out"
+    fi
+
     compose logs --no-color mcp >"$tmp/stack.log" 2>&1 || true
     m=$(sed -n 's/.*tools removed by .*(\([0-9][0-9]*\) remaining)[[:space:]]*$/\1/p' "$tmp/stack.log" | tail -n 1)
     if [ -n "$m" ] && [ "$m" -ge 1 ] && [ "$m" -le "$n" ]; then

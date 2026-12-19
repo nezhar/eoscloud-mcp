@@ -13,6 +13,8 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
+| `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
+| `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
 | `docs/operations.md` | Runbook |
 | `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
 

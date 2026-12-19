@@ -26,6 +26,8 @@ eos cloud API   ---- one Realm, credentials without roles
 | `compose.local.yaml` | Override for a run on localhost without TLS |
 | `compose.nginx.yaml`, `nginx.conf.example` | Override and nginx server block for a server where nginx already serves ports 80 and 443 |
 | `scripts/smoke.sh` | Checks of the image and of the sign-in gate |
+| `scripts/preflight.sh` | Checks of the server and of `.env` before a deploy, run on the server |
+| `scripts/check-endpoint.sh` | Checks of a deployed endpoint from any machine, without signing in |
 | `docs/operations.md` | Runbook |
 | `.github/workflows/ci.yaml` | Builds the image and runs the smoke test and `shellcheck` on every push, on pull requests and once a week |
 
@@ -99,7 +101,7 @@ sh scripts/smoke.sh
 Needs a Docker engine with Compose 2.24 or newer, `curl`, `jq` and a free port 8080 on localhost; it copies `.env.example` to `.env` if there is no `.env`. It checks everything that works without signing in:
 
 1. Over stdio, `eoscloud-mcp` in the image offers only tools marked read-only, among them `eos_whoami` and `eos_compute_vm_list`, and no login tools. It prints the number of tools with and without the restrictions (74 and 171 with `eoscloud-mcp` 0.21.1).
-2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
+2. The local stack answers `/healthz`, refuses `POST /mcp` without a token with `401` and a `WWW-Authenticate` header that points to the sign-in, serves both `/.well-known/` documents, passes `scripts/check-endpoint.sh`, and logs how many tools remain, which shows that the settings in `.env` reached `eoscloud-mcp`.
 3. The container refuses to start without a sign-in, with GitHub sign-in but no allow-list, and without read-only mode.
 4. With `compose.nginx.yaml` and an `https://` address, the endpoint serves plain HTTP on localhost without ordering a certificate, and its `WWW-Authenticate` header and both `/.well-known/` documents still use the `https://` address.
 
@@ -116,11 +118,12 @@ git clone <this repository> && cd eoscloud-mcp-remote
 cp .env.example .env && chmod 600 .env
 # fill .env: EXTERNAL_URL=https://HOST, TLS_ACCEPT_TOS=1, the GitHub keys with
 # GITHUB_ALLOWED_USERS, EOS_CLIENT_ID and EOS_CLIENT_SECRET; leave PASSWORD unset
+sh scripts/preflight.sh
 docker compose up --build -d
 docker compose logs -f mcp
 ```
 
-The proxy orders its certificate from Let's Encrypt on the first HTTPS request and keeps it in the volume. Then `curl -s https://HOST/healthz` prints `{"status":"ok"}`, and the endpoint for clients is `https://HOST/mcp`:
+`scripts/preflight.sh` checks Docker, `.env`, the ports, the DNS record and, as root, SSH, and prints no secret. The proxy orders its certificate from Let's Encrypt on the first HTTPS request and keeps it in the volume. Then, from another machine, `sh scripts/check-endpoint.sh https://HOST` checks the certificate, the redirect from `http://`, the `401` without a token and the OAuth metadata, and the endpoint for clients is `https://HOST/mcp`:
 
 - Claude: Customize > Connectors > Add custom connector, URL `https://HOST/mcp`, sign-in with OAuth, client registration automatic.
 - Claude Code: `claude mcp add --transport http eoscloud https://HOST/mcp`, then `/mcp` to sign in.
@@ -137,10 +140,10 @@ On a server where nginx already serves ports 80 and 443, nginx holds the certifi
    ```
 
    Every `docker compose` command, including those in the runbook, then uses `compose.nginx.yaml` as well. It publishes the endpoint on `127.0.0.1:8080` (`LOCAL_PORT` in `.env` changes the port) and sets `NO_AUTO_TLS=true`, so the proxy orders no certificate. `EXTERNAL_URL` stays `https://HOST`, because the proxy builds every OAuth URL from it.
-3. `docker compose up --build -d`. On the server, `curl -s http://127.0.0.1:8080/healthz` prints `{"status":"ok"}`.
+3. `sh scripts/preflight.sh`, then `docker compose up --build -d`. On the server, `curl -s http://127.0.0.1:8080/healthz` prints `{"status":"ok"}`.
 4. Copy `nginx.conf.example` to `/etc/nginx/conf.d/HOST.conf`, replace `HOST`, and run `nginx -t && systemctl reload nginx`. The server block turns off buffering and lets a stream stay quiet for up to an hour before nginx closes it, which MCP's event streams need.
 
-Then `curl -s https://HOST/healthz` prints `{"status":"ok"}`, and clients connect as above. This assumes that nginx runs on the host itself. If nginx runs in a container, 127.0.0.1 is that container's own address, and the two containers need a common Docker network instead.
+Then `sh scripts/check-endpoint.sh https://HOST` passes from another machine, and clients connect as above. This assumes that nginx runs on the host itself. If nginx runs in a container, 127.0.0.1 is that container's own address, and the two containers need a common Docker network instead.
 
 Updates, credential rotation, access changes, backups, logs and troubleshooting are in the runbook, [docs/operations.md](docs/operations.md).
 
