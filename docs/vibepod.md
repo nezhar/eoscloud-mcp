@@ -9,14 +9,22 @@ This has not been run yet: neither the endpoint on `vibepod-network` nor a sign-
 
 ## Start the endpoint
 
-VibePod creates `vibepod-network` on its first `vp run`; Compose refuses to start until it exists (`docker network ls` shows it). If yours has another name, set `VIBEPOD_NETWORK` in `.env`. With `.env` filled in as under "Run it locally":
+VibePod creates `vibepod-network` on its first `vp run`; Compose refuses to start until it exists (`docker network ls` shows it). If yours has another name, set `VIBEPOD_NETWORK`.
+
+`.env` is optional with this override. Either fill it in as under "Run it locally", or export the credentials in the shell that runs Compose (a leading space keeps the line out of the shell history where `HISTCONTROL` contains `ignorespace`):
+
+```
+ export EOS_CLIENT_ID=... EOS_CLIENT_SECRET=...
+```
+
+An exported value wins over `.env`. Without either, Compose stops with `export EOS_CLIENT_ID or set it in .env`. The tool settings (`EOS_MCP_READ_ONLY`, `EOS_MCP_DISABLED_TOOLS`, `EOS_MCP_MAX_RESPONSE_BYTES`) default to those of `.env.example`. Then:
 
 ```
 docker compose -f compose.yaml -f compose.local.yaml -f compose.vibepod.yaml up --build -d
 curl -s http://localhost:8080/healthz
 ```
 
-Stop it with the same three `-f` options and `down`. It is the same Compose project and volume as the plain local run (`eoscloud-mcp-remote-local`), so sign-ins carry over between the two.
+Stop it with the same three `-f` options and `down`, in a shell where the credentials are still exported (or `.env` exists), because Compose reads the files for `down` too. It is the same Compose project and volume as the plain local run (`eoscloud-mcp-remote-local`), so sign-ins carry over between the two.
 
 Every container on `vibepod-network` can reach the endpoint, and the password `local-test` lets any of them sign in. Run it only on your own machine, and only with read-only test credentials.
 

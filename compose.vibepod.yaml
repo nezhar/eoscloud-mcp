@@ -11,10 +11,23 @@
 # and its password login (local-test); run it only on your own machine.
 #
 # The network must exist before the first up: VibePod creates it on its first
-# `vp run`. VIBEPOD_NETWORK in .env names another network.
+# `vp run`. VIBEPOD_NETWORK names another network.
+#
+# .env is optional here: the values below come from the shell (export) first,
+# then from .env. The eos cloud credentials are required; the tool settings
+# fall back to those of .env.example, so keep the defaults in line with it.
 
 services:
   mcp:
+    env_file: !override
+      - path: .env
+        required: false
+    environment:
+      EOS_CLIENT_ID: ${EOS_CLIENT_ID:?export EOS_CLIENT_ID or set it in .env}
+      EOS_CLIENT_SECRET: ${EOS_CLIENT_SECRET:?export EOS_CLIENT_SECRET or set it in .env}
+      EOS_MCP_READ_ONLY: ${EOS_MCP_READ_ONLY:-1}
+      EOS_MCP_DISABLED_TOOLS: ${EOS_MCP_DISABLED_TOOLS:-eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*}
+      EOS_MCP_MAX_RESPONSE_BYTES: ${EOS_MCP_MAX_RESPONSE_BYTES:-120000}
     networks:
       default:
       vibepod:
