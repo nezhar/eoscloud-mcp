@@ -4,6 +4,8 @@
 #   2. The local stack refuses requests without a token and advertises its
 #      OAuth sign-in, and the tool settings in .env reach eoscloud-mcp.
 #   3. Unsafe settings stop the container from starting.
+#   4. With compose.nginx.yaml the endpoint serves plain HTTP on localhost and
+#      still hands out its https:// address.
 # Needs a Docker engine with Compose 2.24 or newer, curl and jq. Uses port 8080
 # on localhost. Exits 0 only when every check passes.
 set -eu
@@ -37,6 +39,21 @@ section() {
 
 compose() {
     docker compose -f compose.yaml -f compose.local.yaml "$@"
+}
+
+# Waits up to 90 seconds for GET /healthz to return 200. Leaves the last status
+# in code and the seconds waited in i. The deadline is measured on the clock, so
+# that slow answers count against it.
+wait_for_healthz() {
+    start=$(date +%s)
+    code=
+    while :; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/healthz" || true)
+        i=$(($(date +%s) - start))
+        [ "$code" = 200 ] && return 0
+        [ "$i" -ge 90 ] && return 1
+        sleep 1
+    done
 }
 
 cleanup() {
@@ -143,18 +160,7 @@ if ! compose up --build --detach; then
     fail "docker compose up failed"
 fi
 
-# The deadline is measured on the clock, so that slow answers count against it.
-start=$(date +%s)
-code=
-while :; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/healthz" || true)
-    i=$(($(date +%s) - start))
-    [ "$code" = 200 ] && break
-    [ "$i" -ge 90 ] && break
-    sleep 1
-done
-
-if [ "$code" != 200 ]; then
+if ! wait_for_healthz; then
     fail "GET /healthz did not return 200 within 90 seconds (last status: $code); container log:"
     compose logs --no-color --tail 20 mcp 2>&1 | sed 's/^/      /'
 else
@@ -247,6 +253,59 @@ expect_refusal "GitHub sign-in without an allow-list" \
     -e GITHUB_CLIENT_ID=x -e GITHUB_CLIENT_SECRET=y
 expect_refusal "read-only mode missing" \
     -e EXTERNAL_URL=http://localhost:8080 -e PASSWORD=local-test
+
+# --- Part 4: behind nginx -----------------------------------------------------
+
+# compose.nginx.yaml with an https:// address and without TLS_ACCEPT_TOS: the
+# proxy must order no certificate, serve plain HTTP on localhost, and build its
+# OAuth URLs from the https:// address that nginx serves. LOCAL_PORT in the
+# environment wins over a LOCAL_PORT in .env.
+section "Part 4: behind nginx"
+
+PUBLIC_URL=https://mcp.example.com
+cat >"$tmp/compose.test.yaml" <<EOF
+services:
+  mcp:
+    environment:
+      EXTERNAL_URL: $PUBLIC_URL
+      PASSWORD: local-test
+EOF
+
+compose_nginx() {
+    LOCAL_PORT=8080 docker compose -f compose.yaml -f compose.nginx.yaml -f "$tmp/compose.test.yaml" "$@"
+}
+
+stack_up=1
+if ! compose_nginx up --detach; then
+    fail "docker compose up with compose.nginx.yaml failed"
+fi
+
+if ! wait_for_healthz; then
+    fail "GET /healthz over plain HTTP did not return 200 within 90 seconds (last status: $code); container log:"
+    compose_nginx logs --no-color --tail 20 mcp 2>&1 | sed 's/^/      /'
+else
+    pass "GET /healthz over plain HTTP returned 200 after about $i seconds"
+
+    curl -s -o /dev/null -D "$tmp/nginx-mcp.headers" -X POST \
+        -H 'Content-Type: application/json' -d "$INITIALIZE" "$BASE_URL/mcp" || true
+    if grep -qi "^www-authenticate:.*resource_metadata=\"$PUBLIC_URL/" "$tmp/nginx-mcp.headers"; then
+        pass "WWW-Authenticate points to $PUBLIC_URL"
+    else
+        fail "WWW-Authenticate does not point to $PUBLIC_URL"
+    fi
+
+    curl -s -o "$tmp/nginx-prm.json" "$BASE_URL/.well-known/oauth-protected-resource" || true
+    curl -s -o "$tmp/nginx-as.json" "$BASE_URL/.well-known/oauth-authorization-server" || true
+    if jq -e --arg u "$PUBLIC_URL/" '(.resource | startswith($u)) and (.authorization_servers | length > 0 and all(startswith($u)))' "$tmp/nginx-prm.json" >/dev/null 2>&1 \
+        && jq -e --arg u "$PUBLIC_URL/" '[.issuer, .authorization_endpoint, .token_endpoint, .registration_endpoint] | all(type == "string" and startswith($u))' "$tmp/nginx-as.json" >/dev/null 2>&1; then
+        pass "both /.well-known/ documents use $PUBLIC_URL"
+    else
+        fail "a /.well-known/ document has a URL that does not start with $PUBLIC_URL"
+    fi
+fi
+
+compose_nginx down >/dev/null 2>&1 || fail "docker compose down failed"
+stack_up=
 
 # --- Result -------------------------------------------------------------------
 
