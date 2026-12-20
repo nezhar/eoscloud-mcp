@@ -1,6 +1,6 @@
 # Design: hosted eoscloud MCP endpoint
 
-Status: draft of 12 December 2026, updated on 19 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Since 19 December, CI on GitHub builds the image and runs the smoke test with Docker and with Podman; nothing has run on a server or with a real sign-in yet. The section "Checked and not yet checked" says what rests on what.
+Status: draft of 12 December 2026, updated on 20 December 2026. The design was checked against the documentation and the source code of both programs, and the programs were run without Docker. Since 19 December, CI on GitHub builds the image and runs the smoke test with Docker and with Podman; nothing has run on a server or with a real sign-in yet. The section "Checked and not yet checked" says what rests on what.
 
 ## Goal
 
@@ -191,15 +191,22 @@ On 19 December 2026, the local endpoint was reached from a VibePod container on 
 
 On 20 December 2026 that was settled: the organization API creates Client Credentials for an organization or for a Realm (`assignment_type`), and the failing ones were evidently assigned to the organization. New credentials created in the Realm's team section carry the claim: with them, `eos_compute_stats` answered from eos cloud, through the full tool set of 162 tools on the same local endpoint. `eoscloud-mcp` takes the Realm only from the token, even though the compute API names it in the path (`/v1/{realm_id}/...`).
 
-The full tool set of the same day (162 tools with `.env.example`, `EOS_MCP_READ_ONLY=0`) has not been run yet: the number is worked out from the tool lists, and the smoke test checks it in CI.
+The full tool set of the same day (162 tools with `.env.example`, `EOS_MCP_READ_ONLY=0`) was run on 20 December 2026 through the same local endpoint, with Claude Code as the client and Realm credentials that held every Realm role, `realm:admin` included:
+
+- Claude Code listed 162 tools, none of them a login or object storage user tool.
+- Worked, each checked afterwards with a read: creating, updating and deleting a network; creating an ACL and a rule, attaching it to a network, deleting it; creating, growing and deleting a standard and a local volume; reserving and releasing public IPv4 addresses; creating and deleting a VM group; `eos_search` and the audit log.
+- Refused by eos cloud: creating a VM (`compute.vms.errors.createNotAvailable`) and a bucket (`objectStorage.buckets.errors.createNotAvailable`). netcup said on 14 December 2026 that the free Friends & Family environment has no capacity for new VMs; the `_actions` of a block or district show beforehand whether a resource can be created there. So `eos_compute_vm_create`, `eos_compute_vm_exec`, `eos_compute_vm_push` and the other VM and bucket tools are still untried.
+- Refused by eos cloud for Realm credentials: listing and deleting the organization's Client Credentials (`forbidden`).
+- The audit log records each change with `identity_type: client` and the credentials' name, not the person who signed in, and does not record refused calls. Every network gets a default public IPv4 and IPv6 address for outgoing traffic, which can be neither attached to a VM nor deleted without the network.
 
 Still open; the local check and the deployment settle these:
 
 1. That a real sign-in from Claude on the web and from Claude Code against a deployed endpoint works.
-2. That credentials with the chosen role can do what the tools offer, and nothing beyond the role.
-3. That the automatic certificate works in this container setup.
-4. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
-5. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
+2. That credentials with a smaller role than Realm Admin can do what the tools offer within it, and nothing beyond it.
+3. That the VM and bucket tools work, once eos cloud has capacity again.
+4. That the automatic certificate works in this container setup.
+5. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
+6. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
 ## Later options
 

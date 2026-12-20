@@ -5,7 +5,7 @@ An agent in a VibePod container (Pi with `vp run pi`, Claude Code with `vp run c
 - **The endpoint stays at `http://localhost:8080`.** The proxy builds every OAuth URL from `EXTERNAL_URL`. Pi (`Refusing to send OAuth credentials to non-HTTPS endpoint`) and the MCP SDK (`Issuer URL must be HTTPS`) accept plain HTTP only for `localhost` and `127.0.0.1`, so `http://eoscloud-mcp:8080` cannot sign in. Inside the agent container, `localhost:8080` is forwarded to `eoscloud-mcp:80`. Your browser on the host reaches the same address through the port that `compose.local.yaml` publishes, so the agent and the browser use one URL.
 - **The OAuth callback comes back to the agent.** After sign-in, your browser on the host is sent to `http://localhost:8765/callback`. The agent listens on 8765 inside its container, on loopback only, so the container forwards 8766 to it, and `vp run` publishes it as `127.0.0.1:8765:8766`.
 
-This has not been run yet: neither the endpoint on `vibepod-network` nor a sign-in from a VibePod container has been tried. The same forwards work for vibepod-board's OAuth sign-in, with Pi 1.5.2.
+Tried on 19 and 20 December 2026 with Claude Code in a VibePod container, on `VIBEPOD_PORT=8090`: the endpoint answered on `vibepod-network` as `eoscloud-mcp`, Claude Code signed in through `/mcp` with the password `local-test`, and the tools worked. That container had no `socat`, so a small Python script did the forward to `eoscloud-mcp:80` instead; the `socat` lines below and Pi have not been tried against this endpoint. The same forwards work for vibepod-board's OAuth sign-in, with Pi 1.5.2.
 
 ## Start the endpoint
 
