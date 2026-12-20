@@ -82,7 +82,7 @@ The CI workflow pins its one action, `actions/checkout`, to v7.0.1 by commit (`3
 - it runs on Railway with a setting that does not work there (see [docs/railway.md](docs/railway.md));
 - it is given arguments, which would bypass these checks.
 
-A healthy start writes a line like `eoscloud-mcp: 9 tools removed by EOS_MCP_READ_ONLY/EOS_MCP_ENABLED_TOOLS/EOS_MCP_DISABLED_TOOLS (162 remaining)` to the container log; with the settings of `.env.example` and `eoscloud-mcp` 0.21.1 it should end in `(162 remaining)`. A client signed in to the local endpoint listed 162 tools on 20 December 2026; the log line itself has not been looked at. Then `GET /healthz` answers `200`, and `/mcp` answers `401` without a token.
+A healthy start writes a line like `eoscloud-mcp: 9 tools removed by EOS_MCP_READ_ONLY/EOS_MCP_ENABLED_TOOLS/EOS_MCP_DISABLED_TOOLS (162 remaining)` to the container log; with the settings of `.env.example` and `eoscloud-mcp` 0.21.1 it should end in `(162 remaining)`. The smoke test reads this line, and in CI it ends in `(162 remaining)`; a client signed in to the local endpoint listed the same 162 tools on 20 December 2026. Then `GET /healthz` answers `200`, and `/mcp` answers `401` without a token.
 
 ## Run it locally
 
