@@ -81,7 +81,8 @@ if [ -z "${EOS_CLIENT_ID:-}" ] || [ -z "${EOS_CLIENT_SECRET:-}" ]; then
 fi
 
 # 5. The login tools would let anyone who signs in attach another eos cloud
-#    identity to the shared endpoint. A tool is offered unless a pattern in
+#    identity to the shared endpoint, and the object storage user tools could
+#    hand out S3 keys. A tool is offered unless a pattern in
 #    EOS_MCP_DISABLED_TOOLS matches it, or EOS_MCP_ENABLED_TOOLS is set and no
 #    pattern in it matches. Shell patterns stand in for Go's path.Match here.
 #    They agree on names, * and ?, and differ on [...], \ and on blanks inside
@@ -134,6 +135,17 @@ offered() {
 for tool in eos_login_start eos_login_complete eos_logout; do
     if offered "$tool"; then
         fail "$tool would be offered; add eos_login_start,eos_login_complete,eos_logout to EOS_MCP_DISABLED_TOOLS"
+    fi
+done
+
+# The object storage user tools can return S3 keys that write to buckets, to
+# everyone who signs in (docs/design.md, Security). Railway and a plain
+# docker run never see scripts/preflight.sh, so the image checks them too.
+for tool in eos_object_storage_user_create eos_object_storage_user_delete \
+    eos_object_storage_user_get eos_object_storage_user_list \
+    eos_object_storage_user_patch eos_object_storage_user_reset; do
+    if offered "$tool"; then
+        fail "$tool would be offered; add eos_object_storage_user_* to EOS_MCP_DISABLED_TOOLS"
     fi
 done
 

@@ -301,7 +301,8 @@ tool_offered() {
 }
 
 # The object storage user tools can return S3 keys that can write to buckets
-# (docs/design.md, Security); the login tools are the entrypoint's check.
+# (docs/design.md, Security). The entrypoint refuses them too; this catches
+# them before a deploy. The login tools are the entrypoint's check alone.
 enabled=$(env_value mcp EOS_MCP_ENABLED_TOOLS)
 disabled=$(env_value mcp EOS_MCP_DISABLED_TOOLS)
 let_through=

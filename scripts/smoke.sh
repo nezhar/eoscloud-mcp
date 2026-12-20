@@ -351,6 +351,7 @@ set -f
     start_case refuse "GitHub sign-in without an allow-list" $GOOD -e GITHUB_ALLOWED_USERS=
     start_case refuse "eos cloud credentials missing" $GOOD -e EOS_CLIENT_SECRET=
     start_case refuse "login tools offered" $GOOD -e "EOS_MCP_DISABLED_TOOLS=eos_object_storage_user_*"
+    start_case refuse "object storage user tools offered" $GOOD -e EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout
     start_case refuse "a tool pattern with [...]" $GOOD -e "EOS_MCP_DISABLED_TOOLS=eos_login_*,eos_log[!x]ut"
     start_case refuse "short password on a public address" \
         $GOOD -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET= -e PASSWORD=local-test
