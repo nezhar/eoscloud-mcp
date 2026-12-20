@@ -189,16 +189,17 @@ Built and run in CI since 19 December 2026, when the repository moved to GitHub 
 
 On 19 December 2026, the local endpoint was reached from a VibePod container on `vibepod-network` (`compose.vibepod.yaml`, still with the read-only tool set): registration, password sign-in, token, `initialize` (`eoscloud-mcp` 0.21.1), 72 read-only tools, and `eos_whoami` worked, with curl and with Claude Code as a connector. Every tool that needs a Realm (`eos_compute_vm_list`, `eos_realm_list`, `eos_organization_list`, `eos_compute_stats`) failed with `resolving realm from token: JWT token missing eos.realm claim`; `eos_whoami` does not ask eos cloud.
 
+On 20 December 2026 that was settled: the organization API creates Client Credentials for an organization or for a Realm (`assignment_type`), and the failing ones were evidently assigned to the organization. New credentials created in the Realm's team section carry the claim: with them, `eos_compute_stats` answered from eos cloud, through the full tool set of 162 tools on the same local endpoint. `eoscloud-mcp` takes the Realm only from the token, even though the compute API names it in the path (`/v1/{realm_id}/...`).
+
 The full tool set of the same day (162 tools with `.env.example`, `EOS_MCP_READ_ONLY=0`) has not been run yet: the number is worked out from the tool lists, and the smoke test checks it in CI.
 
 Still open; the local check and the deployment settle these:
 
 1. That a real sign-in from Claude on the web and from Claude Code against a deployed endpoint works.
-2. Why the token of the Client Credentials has no `eos.realm` claim, and how to get one (credentials created elsewhere than in the Realm's team section, or a realm setting of `eoscloud-mcp`).
-3. That credentials with the chosen role can do what the tools offer, and nothing beyond the role.
-4. That the automatic certificate works in this container setup.
-5. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
-6. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
+2. That credentials with the chosen role can do what the tools offer, and nothing beyond the role.
+3. That the automatic certificate works in this container setup.
+4. That the image runs with rootful Podman, and that the endpoint comes back after a reboot.
+5. That Railway builds the image and runs it as described in [railway.md](railway.md): root start with `RAILWAY_RUN_UID=0`, the volume, the health check, and `setpriv` inside Railway's runtime.
 
 ## Later options
 
