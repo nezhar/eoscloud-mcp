@@ -118,7 +118,7 @@ case "$("$engine" compose version 2>/dev/null || true)" in
 esac
 if [ -z "$compose_version" ]; then
     if [ "$kind" = podman ]; then
-        fail "$engine compose does not run Docker Compose 2; install it (Ubuntu: docker-compose-v2; see \"With Podman\" in README.md), and remove an old docker-compose 1.x from PATH, which podman compose would run first"
+        fail "$engine compose does not run Docker Compose 2; install it (Ubuntu: docker-compose-v2; see docs/podman.md), and remove an old docker-compose 1.x from PATH, which podman compose would run first"
     else
         fail "docker compose does not work; install Docker Engine with the Compose plugin"
     fi
@@ -441,7 +441,7 @@ else
         if [ "$start" -le 80 ]; then
             pass "rootless Podman may publish ports 80 and 443 (net.ipv4.ip_unprivileged_port_start is $start)"
         else
-            fail "rootless Podman cannot publish ports 80 and 443 while net.ipv4.ip_unprivileged_port_start is $start; lower it to 80 (see \"With Podman\" in README.md), run Podman as root, or put nginx in front"
+            fail "rootless Podman cannot publish ports 80 and 443 while net.ipv4.ip_unprivileged_port_start is $start; lower it to 80 (see docs/podman.md), run Podman as root, or put nginx in front"
         fi
     fi
     if [ -n "$("$engine" compose ps --quiet --status running mcp 2>/dev/null || true)" ]; then

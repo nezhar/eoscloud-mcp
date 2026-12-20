@@ -1,7 +1,7 @@
 # The endpoint on the server: docker compose up --build -d
 # For a run on localhost without TLS, add compose.local.yaml:
 #   docker compose -f compose.yaml -f compose.local.yaml up --build -d
-# With Podman, podman compose runs the same files (README.md, "With Podman").
+# With Podman, podman compose runs the same files (docs/podman.md).
 
 # A fixed project name keeps the volume's name, eoscloud-mcp-remote_proxy-data,
 # the same whatever the checkout's directory is called.

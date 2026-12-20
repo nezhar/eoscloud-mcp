@@ -16,7 +16,7 @@ On Railway instead of a server, read "Operating it" in [railway.md](railway.md) 
 
 Run every command below in the checkout on the server unless a step says otherwise. After a change to `.env`, use `docker compose up -d`, which recreates the container with the new values; `docker compose restart` keeps the old ones.
 
-With Podman, write `podman` for `docker` (README.md, "With Podman"). Before Podman 5.8.2 the endpoint does not come back by itself after a reboot of the server: run `podman compose up -d` after each one.
+With Podman, write `podman` for `docker` ([podman.md](podman.md)). Before Podman 5.8.2 the endpoint does not come back by itself after a reboot of the server: run `podman compose up -d` after each one.
 
 ## 1. Update
 
@@ -41,7 +41,7 @@ The CI workflow builds the image and runs the smoke test every Monday as well. W
 
    If the build stops with "eos cloud's apt key changed", eos cloud has a new signing key. Check the new fingerprint against eos cloud's documentation or announcement before you change `EOSCLOUD_APT_KEY_FINGERPRINT`.
 
-3. Update the section "Versions" in `README.md`.
+3. Update the section "Versions" in `docs/reference.md`.
 4. On your own machine, run the smoke test and compare the tool counts it prints with the last ones:
 
    ```

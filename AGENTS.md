@@ -8,7 +8,8 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 | --- | --- |
 | `docs/design.md` | The design |
 | `docs/per-user-login.md` | Research and design for each person's own eos cloud login, not built |
-| `README.md`, `AGENTS.md`, `.gitignore`, `.env.example` | Explanation, rules, configuration template |
+| `README.md`, `AGENTS.md`, `.gitignore`, `.env.example` | The workflow from a first check to a deployed endpoint, rules, configuration template |
+| `docs/reference.md`, `docs/podman.md` | The details behind the README (layout, configuration, versions, start-up checks, smoke test and CI), and what Podman needs |
 | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` | One image with `mcp-auth-proxy` and `eoscloud-mcp`, and its start-up checks |
 | `compose.yaml` | The setup on the server |
 | `compose.local.yaml` | Override for a run on localhost without TLS |
@@ -25,7 +26,7 @@ This repository packages eos cloud's MCP server (`eoscloud-mcp`, stdio only) beh
 
 - Never commit secrets. Real values live only in `.env`, which is git-ignored, or in sealed Railway variables. `.env.example` holds keys and comments, never real values.
 - Keep the word "volume" out of the `Dockerfile`, comments included: Railway refuses to build a Dockerfile with a `VOLUME` instruction, and CI checks for the word.
-- Pin versions (image tags, package versions) and record them in `README.md`. The one exception is Debian: the base image `debian:trixie-slim` and the Debian packages installed from its archive (`ca-certificates`, and `curl` and `gpg` in the stage that fetches the apt key) stay unpinned, because Debian removes superseded package versions from its archive and a rebuild should pick up their security updates.
+- Pin versions (image tags, package versions) and record them in `docs/reference.md`. The one exception is Debian: the base image `debian:trixie-slim` and the Debian packages installed from its archive (`ca-certificates`, and `curl` and `gpg` in the stage that fetches the apt key) stay unpinned, because Debian removes superseded package versions from its archive and a rebuild should pick up their security updates.
 - Shell scripts are POSIX `sh`, start with `set -eu` and pass `shellcheck`.
 - The Compose files are named `compose.yaml`, `compose.local.yaml`, `compose.vibepod.yaml` and `compose.nginx.yaml`.
 - The endpoint is a full-featured MCP server: it offers every tool of `eoscloud-mcp`, those that create, change and delete resources included. Two groups stay off: the login tools (`eos_login_start`, `eos_login_complete`, `eos_logout`), which would let a signed-in person attach another eos cloud identity (the entrypoint refuses to start with them), and the object storage user tools (`eos_object_storage_user_*`), which can return S3 keys (`.env.example` turns them off, the entrypoint refuses to start with them, `scripts/preflight.sh` checks it before a deploy). What the tools can change is limited by the role of the Client Credentials.

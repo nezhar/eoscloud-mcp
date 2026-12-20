@@ -15,7 +15,7 @@ Written on 16 December 2026 from Railway's documentation of that day. Tried with
 | Health check and restarts | Compose's restart policy `unless-stopped` | The service's settings: health check `/healthz`, restart policy **Always** |
 | Logs | `docker compose logs`, rotated at 5 × 10 MB (with Podman, 10 MB) | `railway logs`, kept as long as your Railway plan keeps them. Railway marks every line of the proxy as an error, because the proxy logs to stderr |
 
-The entrypoint knows it runs on Railway from `RAILWAY_ENVIRONMENT_ID`, which Railway sets. On top of the checks in the README it then refuses to start when `NO_AUTO_TLS` is not `true`, when `TLS_CERT_FILE` or `TLS_KEY_FILE` is set, when `EXTERNAL_URL` is not an `https://` address, when `PORT` is not a port number, when `LISTEN` is set to anything but `:PORT` on every address, and when the volume is mounted elsewhere than `/data`. Without a volume it starts, with a warning. Anywhere, it refuses to start when it cannot write to `/data`, which on Railway means that `RAILWAY_RUN_UID=0` is missing.
+The entrypoint knows it runs on Railway from `RAILWAY_ENVIRONMENT_ID`, which Railway sets. On top of the start-up checks in [reference.md](reference.md#image) it then refuses to start when `NO_AUTO_TLS` is not `true`, when `TLS_CERT_FILE` or `TLS_KEY_FILE` is set, when `EXTERNAL_URL` is not an `https://` address, when `PORT` is not a port number, when `LISTEN` is set to anything but `:PORT` on every address, and when the volume is mounted elsewhere than `/data`. Without a volume it starts, with a warning. Anywhere, it refuses to start when it cannot write to `/data`, which on Railway means that `RAILWAY_RUN_UID=0` is missing.
 
 Railway refuses to build a `Dockerfile` that declares a volume, so the image declares none, and CI keeps the word out of the `Dockerfile` ([design.md](design.md), "On Railway").
 
@@ -35,7 +35,7 @@ Railway refuses to build a `Dockerfile` that declares a volume, so the image dec
 
 - A Railway account on a paid plan (Hobby or Pro). On the Free plan and in the trial the restart policy **Always** is not available, and **On Failure** stops after 10 restarts: after the tenth time `eoscloud-mcp` fails, the endpoint stays down.
 - The Railway CLI on your own machine, signed in with `railway login`.
-- **Client Credentials in eos cloud**, as described in the README under "What you need first".
+- **Client Credentials in eos cloud**, as described in the README under "Get the accounts".
 - A checkout of this repository on your machine. The CLI uploads it (`railway up`), so the repository does not have to be on GitHub. Files in `.gitignore`, such as `.env` and the CLI's link directory `.railway/`, are not uploaded.
 
 The GitHub OAuth app is created in step 4, once the address is known.
@@ -99,7 +99,7 @@ The GitHub OAuth app is created in step 4, once the address is known.
    sh scripts/check-endpoint.sh https://DOMAIN
    ```
 
-   Then add `https://DOMAIN/mcp` in Claude and Claude Code as described in the README under "Steps", and run the acceptance checks there, including the sign-in with a GitHub account that is not on the allow-list.
+   Then add `https://DOMAIN/mcp` in Claude and Claude Code as described in the README under "Connect and accept", and run the acceptance checks there, including the sign-in with a GitHub account that is not on the allow-list.
 
 The service can also deploy from GitHub instead of from the checkout: `railway service source connect --repo nezhar/eoscloud-mcp --branch main --service mcp`. Every push to `main` then deploys. Turn on **Wait for CI** in the service's settings, so that Railway deploys a push only after the CI workflow has passed.
 

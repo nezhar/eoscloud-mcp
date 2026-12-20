@@ -127,7 +127,7 @@ curl() {
 case "$("$engine" compose version 2>/dev/null || true)" in
     *"Docker Compose version"*) ;;
     *)
-        printf 'smoke.sh: needs Docker Compose 2.24 or newer as "%s compose"; with Podman, see "With Podman" in README.md\n' "$engine" >&2
+        printf 'smoke.sh: needs Docker Compose 2.24 or newer as "%s compose"; with Podman, see docs/podman.md\n' "$engine" >&2
         exit 2
         ;;
 esac
