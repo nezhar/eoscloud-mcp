@@ -1,7 +1,6 @@
 .env
 .env.*
 !.env.example
-!.env.write.example
 data/
 proxy-data-*.tar.gz
 # The Railway CLI link of a checkout (docs/railway.md)

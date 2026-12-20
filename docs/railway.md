@@ -1,8 +1,6 @@
 # Run it on Railway
 
-[Railway](https://railway.com) can run the read-only endpoint instead of a server of your own. It builds the repository's `Dockerfile`, runs the same image as one service, and serves HTTPS on a `*.up.railway.app` domain or on a domain of your own. There is no server to keep up to date and no nginx. What that costs in control is under "What is weaker than on a server of your own"; read it before you decide.
-
-This page covers the read-only endpoint only. The write endpoint ([write-endpoint.md](write-endpoint.md)) would be a second Railway service with its own volume and variables, and has not been worked out for Railway.
+[Railway](https://railway.com) can run the endpoint instead of a server of your own. It builds the repository's `Dockerfile`, runs the same image as one service, and serves HTTPS on a `*.up.railway.app` domain or on a domain of your own. There is no server to keep up to date and no nginx. What that costs in control is under "What is weaker than on a server of your own"; read it before you decide.
 
 Written on 16 December 2026 from Railway's documentation of that day. Tried without Railway, with the real binaries and a stand-in for Docker (see "Checked and not yet checked" in [design.md](design.md)); not deployed on Railway yet.
 
@@ -78,7 +76,7 @@ The GitHub OAuth app is created in step 4, once the address is known.
        EXTERNAL_URL=https://DOMAIN NO_AUTO_TLS=true PORT=8080 RAILWAY_RUN_UID=0 \
        RAILWAY_HEALTHCHECK_TIMEOUT_SEC=120 \
        GITHUB_CLIENT_ID=<from the GitHub app> GITHUB_ALLOWED_USERS=<GitHub usernames> \
-       EOS_CLIENT_ID=<from eos cloud> EOS_MCP_READ_ONLY=1 \
+       EOS_CLIENT_ID=<from eos cloud> EOS_MCP_READ_ONLY=0 \
        'EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*' \
        EOS_MCP_MAX_RESPONSE_BYTES=120000
    ```
@@ -93,7 +91,7 @@ The GitHub OAuth app is created in step 4, once the address is known.
    railway up
    ```
 
-   It uploads the checkout and streams the build and the start. The build takes a few minutes. A healthy start logs `eoscloud-mcp: 99 tools removed by ... (72 remaining)`, and the deployment becomes active once `GET /healthz` answers. If the entrypoint refuses to start, its line names the variable to fix; `railway logs --latest` shows it again later. After `railway variable set` without `--skip-deploys`, Railway deploys again by itself.
+   It uploads the checkout and streams the build and the start. The build takes a few minutes. A healthy start logs `eoscloud-mcp: 9 tools removed by ... (162 remaining)` (the number expected with the settings of `.env.example`), and the deployment becomes active once `GET /healthz` answers. If the entrypoint refuses to start, its line names the variable to fix; `railway logs --latest` shows it again later. After `railway variable set` without `--skip-deploys`, Railway deploys again by itself.
 
 8. From your machine, check the endpoint and connect the clients:
 

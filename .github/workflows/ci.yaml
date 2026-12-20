@@ -87,8 +87,8 @@ jobs:
             -v eoscloud-mcp-ci-data:/data -p 127.0.0.1:8080:80 \
             -e EXTERNAL_URL=http://localhost:8080 -e PASSWORD=local-test \
             -e EOS_CLIENT_ID=ci-placeholder -e EOS_CLIENT_SECRET=ci-placeholder \
-            -e EOS_MCP_READ_ONLY=1 \
-            -e EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout \
+            -e EOS_MCP_READ_ONLY=0 \
+            -e 'EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout,eos_object_storage_user_*' \
             localhost/eoscloud-mcp-remote:podman
           ok=
           for _ in $(seq 1 60); do

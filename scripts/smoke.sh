@@ -1,6 +1,7 @@
 #!/bin/sh
 # Smoke test of the image and of the sign-in gate, without signing in:
-#   1. eoscloud-mcp in the image offers only read-only tools (over stdio).
+#   1. eoscloud-mcp in the image offers the full tool set of .env.example,
+#      without the login and object storage user tools (over stdio).
 #   2. The local stack refuses requests without a token and advertises its
 #      OAuth sign-in, and the tool settings in .env reach eoscloud-mcp.
 #   3. A complete configuration starts, and each unsafe setting stops the
@@ -41,7 +42,9 @@ fi
 IMAGE=localhost/eoscloud-mcp-remote:smoke
 PROJECT=eoscloud-mcp-remote-smoke
 BASE_URL=http://localhost:8080
-LOGIN_TOOLS=eos_login_start,eos_login_complete,eos_logout
+# The tools .env.example turns off: the login tools and the object storage user
+# tools, which can return S3 keys.
+DISABLED_TOOLS=$(sed -n 's/^EOS_MCP_DISABLED_TOOLS=//p' .env.example)
 
 INITIALIZE='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
 INITIALIZED='{"jsonrpc":"2.0","method":"notifications/initialized"}'
@@ -168,62 +171,41 @@ tools_list() {
 
 section "Part 1: tool list over stdio"
 
-restricted=$(tools_list -e EOS_MCP_READ_ONLY=1 -e EOS_MCP_DISABLED_TOOLS="$LOGIN_TOOLS")
-n=$(printf '%s' "$restricted" | jq '.result.tools | length' 2>/dev/null || true)
+full=$(tools_list -e EOS_MCP_READ_ONLY=0 -e EOS_MCP_DISABLED_TOOLS="$DISABLED_TOOLS")
+n=$(printf '%s' "$full" | jq '.result.tools | length' 2>/dev/null || true)
 
 if [ -z "$n" ] || [ "$n" = null ] || [ "$n" -eq 0 ]; then
     fail "no tool list from eoscloud-mcp; its stderr was:"
     sed 's/^/      /' "$tmp/stdio.err"
     n=0
 else
-    if printf '%s' "$restricted" | jq -e '[.result.tools[].name] | index("eos_whoami") and index("eos_compute_vm_list")' >/dev/null; then
-        pass "eos_whoami and eos_compute_vm_list are offered"
+    if printf '%s' "$full" | jq -e '[.result.tools[].name] | index("eos_whoami") and index("eos_compute_vm_list") and index("eos_compute_vm_create")' >/dev/null; then
+        pass "eos_whoami, eos_compute_vm_list and eos_compute_vm_create are offered"
     else
-        fail "eos_whoami or eos_compute_vm_list is missing"
+        fail "eos_whoami, eos_compute_vm_list or eos_compute_vm_create is missing"
     fi
 
-    not_read_only=$(printf '%s' "$restricted" | jq -r '[.result.tools[] | select(.annotations.readOnlyHint != true) | .name] | join(", ")')
-    if [ -z "$not_read_only" ]; then
-        pass "every tool has readOnlyHint true"
-    else
-        fail "tools without readOnlyHint true: $not_read_only"
-    fi
-
-    login=$(printf '%s' "$restricted" | jq -r '[.result.tools[].name | select(. == "eos_login_start" or . == "eos_login_complete" or . == "eos_logout")] | join(", ")')
+    login=$(printf '%s' "$full" | jq -r '[.result.tools[].name | select(. == "eos_login_start" or . == "eos_login_complete" or . == "eos_logout")] | join(", ")')
     if [ -z "$login" ]; then
         pass "no login tools"
     else
         fail "login tools are offered: $login"
     fi
 
-    if printf '%s' "$restricted" | jq -e '.result.nextCursor // "" | . == ""' >/dev/null; then
+    s3=$(printf '%s' "$full" | jq -r '[.result.tools[].name | select(startswith("eos_object_storage_user_"))] | join(", ")')
+    if [ -z "$s3" ]; then
+        pass "no object storage user tools"
+    else
+        fail "object storage user tools are offered: $s3"
+    fi
+
+    if printf '%s' "$full" | jq -e '.result.nextCursor // "" | . == ""' >/dev/null; then
         pass "the tool list fits in one page"
     else
         fail "tools/list returned a nextCursor; this script must learn to follow it"
     fi
 fi
-printf 'info  restricted server offers %s tools (74 expected with eoscloud-mcp 0.21.1)\n' "$n"
-
-# The tool set of the optional write endpoint, as .env.write.example sets it:
-# compute, buckets, eos_whoami and eos_search, without deleting, running
-# commands, pushing files, restoring snapshots or cutting power.
-write_enabled=$(sed -n 's/^EOS_MCP_ENABLED_TOOLS=//p' .env.write.example)
-write_disabled=$(sed -n 's/^EOS_MCP_DISABLED_TOOLS=//p' .env.write.example)
-write=$(tools_list -e EOS_MCP_ENABLED_TOOLS="$write_enabled" -e EOS_MCP_DISABLED_TOOLS="$write_disabled")
-w=$(printf '%s' "$write" | jq '.result.tools | length' 2>/dev/null || true)
-if [ -z "$w" ] || [ "$w" = null ] || [ "$w" -eq 0 ]; then
-    fail "no tool list for the write endpoint's settings"
-else
-    outside=$(printf '%s' "$write" | jq -r '[.result.tools[].name | select(test("^(eos_compute_|eos_object_storage_bucket_|eos_whoami$|eos_search$)") | not)] | join(", ")')
-    removed=$(printf '%s' "$write" | jq -r '[.result.tools[].name | select(test("_delete$|^eos_compute_vm_(exec|push|snapshot_restore|force_power_off)$|^eos_log(in_start|in_complete|out)$"))] | join(", ")')
-    if [ -z "$outside" ] && [ -z "$removed" ] \
-        && printf '%s' "$write" | jq -e '[.result.tools[].name] | index("eos_compute_vm_create")' >/dev/null; then
-        pass "the write endpoint's tool set is compute and buckets, without the removed tools"
-    else
-        fail "the write endpoint's tool set is wrong; outside compute and buckets: ${outside:-none}; removed tools offered: ${removed:-none}"
-    fi
-fi
-printf 'info  write endpoint offers %s tools (96 expected with eoscloud-mcp 0.21.1)\n' "${w:-no answer, so an unknown number of}"
+printf 'info  the settings of .env.example offer %s tools (162 expected with eoscloud-mcp 0.21.1)\n' "$n"
 
 unrestricted=$(tools_list)
 all=$(printf '%s' "$unrestricted" | jq '.result.tools | length' 2>/dev/null || true)
@@ -356,24 +338,27 @@ section "Part 3: start-up checks"
 # one fault to it.
 GOOD="-e EXTERNAL_URL=https://mcp.example.com -e NO_AUTO_TLS=true -e GITHUB_CLIENT_ID=x
  -e GITHUB_CLIENT_SECRET=y -e GITHUB_ALLOWED_USERS=someone -e EOS_CLIENT_ID=x -e EOS_CLIENT_SECRET=y
- -e EOS_MCP_READ_ONLY=1 -e EOS_MCP_DISABLED_TOOLS=$LOGIN_TOOLS"
+ -e EOS_MCP_READ_ONLY=0 -e EOS_MCP_DISABLED_TOOLS=$DISABLED_TOOLS"
 
-# $GOOD is split into words on purpose.
+# $GOOD is split into words on purpose, without expanding the * in its tool
+# list to file names.
+set -f
 # shellcheck disable=SC2086
 {
     start_case start "complete configuration" $GOOD
     start_case refuse "no sign-in configured" $GOOD -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET=
     start_case refuse "GitHub client ID without its secret" $GOOD -e GITHUB_CLIENT_SECRET=
     start_case refuse "GitHub sign-in without an allow-list" $GOOD -e GITHUB_ALLOWED_USERS=
-    start_case refuse "read-only mode missing" $GOOD -e EOS_MCP_READ_ONLY=
     start_case refuse "eos cloud credentials missing" $GOOD -e EOS_CLIENT_SECRET=
-    start_case refuse "login tools offered" $GOOD -e EOS_MCP_DISABLED_TOOLS=
+    start_case refuse "login tools offered" $GOOD -e "EOS_MCP_DISABLED_TOOLS=eos_object_storage_user_*"
+    start_case refuse "object storage user tools offered" $GOOD -e EOS_MCP_DISABLED_TOOLS=eos_login_start,eos_login_complete,eos_logout
     start_case refuse "a tool pattern with [...]" $GOOD -e "EOS_MCP_DISABLED_TOOLS=eos_login_*,eos_log[!x]ut"
     start_case refuse "short password on a public address" \
         $GOOD -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET= -e PASSWORD=local-test
     start_case refuse "short password on an HTTPS:// address" \
         $GOOD -e EXTERNAL_URL=HTTPS://mcp.example.com -e GITHUB_CLIENT_ID= -e GITHUB_CLIENT_SECRET= -e PASSWORD=local-test
 }
+set +f
 
 # --- Part 4: behind nginx -----------------------------------------------------
 
