@@ -42,7 +42,7 @@ One container holds both programs. `mcp-auth-proxy` (https://github.com/sigbit/m
 
 | Part | Choice | Notes |
 | --- | --- | --- |
-| Server | A small Linux VM with a public IPv4 address, Docker Engine and the Compose plugin, or Podman with Docker Compose (see "With Podman") | Inbound TCP 80 and 443 open to the internet |
+| Server | A small Linux VM with a public IPv4 address, Docker Engine and the Compose plugin, or Podman with Docker Compose (see [podman.md](podman.md)) | Inbound TCP 80 and 443 open to the internet |
 | Image | Built from the repository's `Dockerfile` on `docker.io/library/debian:trixie-slim` | `eoscloud-mcp` 0.21.1 from eos cloud's signed apt repository (Debian 13 only); the static binary `/usr/local/bin/mcp-auth-proxy` copied from `ghcr.io/sigbit/mcp-auth-proxy:2.11.1`. The official proxy image is not used as the base: it is Debian 12, runs as root and carries Node.js and Python |
 | Process | `docker-entrypoint.sh` checks the configuration, then runs `mcp-auth-proxy -- eoscloud-mcp` | Non-root user without capabilities; ports 80 and 443 inside the container, which `net.ipv4.ip_unprivileged_port_start=0` in the container's own network namespace allows |
 | State | A named volume at `/data` | `certs` (the certificate), `db` (OAuth clients and tokens), `secret` and `private_key.pem` (signing keys). Losing it signs every client out |
@@ -123,7 +123,7 @@ Railway builds the same `Dockerfile` and runs the image as one service, with HTT
 
 ### With Podman
 
-The same image and Compose files run under Podman, with Docker Compose as the provider of `podman compose`; README.md, "With Podman", has the setup. Where Podman differs, checked against its source and issue tracker on 16 December 2026:
+The same image and Compose files run under Podman, with Docker Compose as the provider of `podman compose`; [podman.md](podman.md) has the setup. Where Podman differs, checked against its source and issue tracker on 16 December 2026:
 
 - Docker lowers `net.ipv4.ip_unprivileged_port_start` to 0 in every container with its own network namespace; Podman leaves the kernel's 1024. As uid 10001 without capabilities, the proxy could then not listen on 80 and 443. `compose.yaml` sets the value itself, which changes nothing under Docker and nothing outside the container.
 - buildah, Podman's builder, writes OCI images by default and leaves `SHELL` out of them: older versions ignore it, so `RUN` would lose `-eux`. Every `RUN` sets it itself.

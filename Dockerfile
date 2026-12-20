@@ -3,7 +3,7 @@
 # One image with mcp-auth-proxy and eoscloud-mcp. The proxy starts
 # eoscloud-mcp as its stdio command and serves it at /mcp behind an OAuth
 # sign-in. When you change a version, update the section "Versions" in
-# README.md too.
+# docs/reference.md too.
 #
 # It builds the same with Docker (BuildKit) and with Podman (buildah): image
 # names are written out in full, every RUN sets -eux itself (buildah's default
